@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Vite / Cloudflare Pages
+web/node_modules/
+web/public/py/commander_sim.zip
+dist/
+.wrangler/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.env
+.env.*

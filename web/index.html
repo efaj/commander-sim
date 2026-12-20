@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Commander Tools Hub — commander.efaj.top</title>
+    <meta
+      name="description"
+      content="Free browser-local MTG Commander Monte Carlo simulator, Bracket 2-5 auditor, AI optimization prompt builder, and tabletop tool links."
+    />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="site-logo" href="/" data-spa-link>
+          <span class="logo-mark" aria-hidden="true">&#9670;</span>
+          <span>commander.efaj.top</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Primary">
+          <button
+            class="menu-button"
+            type="button"
+            popovertarget="site-menu"
+            popovertargetaction="toggle"
+            aria-controls="site-menu"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+            <span>Menu</span>
+          </button>
+
+          <ul id="site-menu" class="site-menu" popover="auto"></ul>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page-main">
+      <!-- Hub Landing Page (instant load, zero Pyodide download) -->
+      <section id="view-hub" aria-labelledby="hub-heading">
+        <div class="hero">
+          <span class="eyebrow">Commander Tools Hub</span>
+          <h1 id="hub-heading">Tabletop utilities &amp; browser-local deck testing</h1>
+          <p>
+            Lightweight, zero-account tools for Magic: The Gathering Commander pods. Run Monte Carlo simulations right in your browser or jump straight to tabletop companions.
+          </p>
+        </div>
+
+        <div id="tools-grid" class="tools-grid"></div>
+
+        <section class="info-strip" aria-label="How it runs">
+          <div>
+            <h3>Zero Server Compute</h3>
+            <p>The simulator runs the exact Python Monte Carlo engine inside your browser via Pyodide WebAssembly.</p>
+          </div>
+          <div>
+            <h3>Local-First Caching</h3>
+            <p>Scryfall card data and Spellbook combos cache inside your browser&rsquo;s IndexedDB so repeat runs are instant.</p>
+          </div>
+          <div>
+            <h3>Open Source</h3>
+            <p>Built from <code>efaj/commander-sim</code> with zero accounts, tracking scripts, or stored decklists.</p>
+          </div>
+        </section>
+      </section>
+
+      <!-- Simulator View (lazy-loads Pyodide only when Run is pressed) -->
+      <section id="view-simulator" hidden aria-labelledby="sim-heading">
+        <div class="sim-header">
+          <div>
+            <h1 id="sim-heading">Commander Deck Simulator</h1>
+            <p>Mechanics-aware Monte Carlo playtester, Bracket 2&ndash;5 auditor, A/B swap diffing &amp; AI optimization prompt builder.</p>
+          </div>
+          <button id="sim-clear-cache-btn" class="btn btn-sm" type="button">Clear Local Cache</button>
+        </div>
+
+        <form id="sim-form" class="sim-form">
+          <div id="sim-sources-grid" class="sim-sources-grid">
+            <div class="sim-source-card">
+              <div class="sim-source-head">
+                <label class="field-label" for="sim-source-a">Deck A (Baseline — Decklist or Archidekt URL)</label>
+                <label class="switch-label">
+                  <input id="sim-enable-b" type="checkbox" />
+                  <span>Compare Deck B</span>
+                </label>
+              </div>
+              <textarea
+                id="sim-source-a"
+                rows="11"
+                placeholder="# Commander&#10;1x Arcane Tactician&#10;&#10;# Mainboard&#10;1x Sol Ring&#10;36x Island&#10;...&#10;&#10;Or paste an Archidekt deck URL:&#10;https://archidekt.com/decks/12345678"
+              ></textarea>
+            </div>
+
+            <div id="sim-source-b-card" class="sim-source-card" hidden>
+              <div class="sim-source-head">
+                <label class="field-label" for="sim-source-b">Deck B (Candidate Revision)</label>
+                <div class="sim-toolbar-row">
+                  <button id="sim-seed-b-btn" class="btn btn-sm" type="button">Seed from A</button>
+                  <button id="sim-clear-b-btn" class="btn btn-sm" type="button">Clear</button>
+                </div>
+              </div>
+              <textarea
+                id="sim-source-b"
+                rows="11"
+                placeholder="Paste a revised decklist or Archidekt URL to compare A &rarr; B side by side..."
+              ></textarea>
+            </div>
+          </div>
+
+          <div class="sim-settings-card">
+            <div class="sim-settings-grid">
+              <label class="field">
+                <span class="field-label">Target Pod Bracket</span>
+                <select id="sim-bracket">
+                  <option value="2">Bracket 2 &mdash; Battlecruiser</option>
+                  <option value="3" selected>Bracket 3 &mdash; Clash</option>
+                  <option value="4">Bracket 4 &mdash; High Power</option>
+                  <option value="5">Bracket 5 &mdash; cEDH</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span class="field-label">Sample Size</span>
+                <select id="sim-runs">
+                  <option value="500">500 games &mdash; Quick</option>
+                  <option value="1000" selected>1,000 games &mdash; Standard</option>
+                  <option value="2000">2,000 games &mdash; Deep</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span class="field-label">AI Prompt Optimization Goal</span>
+                <select id="sim-goal">
+                  <option value="b2_battlecruiser">Bracket 2 Battlecruiser</option>
+                  <option value="b3_strict" selected>Bracket 3 Strict</option>
+                  <option value="b3_anti_meta">Bracket 3 Anti-Meta (vs B4/B5)</option>
+                  <option value="b4_peak">Bracket 4 Peak Speed &amp; Protection</option>
+                  <option value="mana_and_curve">Mana Base &amp; Curve Smoothing</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span class="field-label">Constraints / Notes (for AI prompt)</span>
+                <input
+                  id="sim-constraints"
+                  type="text"
+                  maxlength="500"
+                  placeholder="e.g. Budget under $20/swap, keep wizard theme"
+                />
+              </label>
+            </div>
+
+            <label class="field">
+              <span class="field-label">Must-Keep Cards (optional, comma or newline separated)</span>
+              <textarea
+                id="sim-must-keep"
+                rows="2"
+                placeholder="e.g. Sol Ring, Rhystic Study, Pet Card"
+              ></textarea>
+            </label>
+
+            <details class="sim-advanced">
+              <summary>Advanced Pod Tuning</summary>
+              <div class="sim-advanced-grid">
+                <label class="field">
+                  <span class="field-label">Opponent Speed</span>
+                  <select id="sim-opp-speed">
+                    <option value="default" selected>Bracket Default</option>
+                    <option value="goldfish">Goldfish (No Opponents)</option>
+                    <option value="slower">Slower (-15%, +1 Turn)</option>
+                    <option value="faster">Faster (+15%, -1 Turn)</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span class="field-label">Commander Disruption %</span>
+                  <input
+                    id="sim-cmdr-disrupt"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    placeholder="Bracket default"
+                  />
+                </label>
+
+                <label class="field">
+                  <span class="field-label">RNG Seed</span>
+                  <input id="sim-seed" type="number" step="1" value="42" />
+                </label>
+              </div>
+            </details>
+
+            <div class="sim-toolbar-row">
+              <button id="run-sim-btn" class="btn btn-primary" type="submit">Run Simulation</button>
+              <span class="muted small">Runs locally in your browser via Pyodide WebAssembly (first run downloads ~8 MB once, then caches).</span>
+            </div>
+          </div>
+        </form>
+
+        <div id="sim-status-strip" class="status-strip" hidden role="status" aria-live="polite">
+          <div class="status-row">
+            <span id="sim-status-text">Preparing simulator...</span>
+            <button id="cancel-sim-btn" class="btn btn-sm" type="button">Cancel</button>
+          </div>
+          <progress id="sim-progress" aria-labelledby="sim-status-text"></progress>
+        </div>
+
+        <section id="sim-results-panel" class="sim-results" hidden aria-label="Simulation Results">
+          <div class="sim-results-head">
+            <div id="sim-results-badges" class="sim-chip-list"></div>
+            <div class="sim-toolbar-row">
+              <button id="sim-copy-prompt-btn" class="btn btn-primary btn-sm" type="button">Copy Prompt for AI Agent</button>
+              <button id="sim-test-b-btn" class="btn btn-sm" type="button">Test Revised List as Deck B</button>
+            </div>
+          </div>
+
+          <div id="sim-kpi-grid" class="sim-kpi-grid"></div>
+          <div id="sim-diff-box" class="sim-diff-box" hidden></div>
+
+          <div id="sim-metrics-table-wrap" class="table-wrapper" tabindex="0" role="region" aria-labelledby="sim-table-caption"></div>
+
+          <div id="sim-audit-details" class="sim-audit-details"></div>
+
+          <details id="sim-prompt-preview-details" class="sim-prompt-details">
+            <summary>Preview AI Agent Optimization Prompt (Markdown)</summary>
+            <textarea id="sim-prompt-preview" rows="14" readonly></textarea>
+          </details>
+        </section>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <span>Browser-local MTG Commander tools &mdash; not affiliated with Wizards of the Coast.</span>
+        <div id="footer-links" class="footer-links"></div>
+      </div>
+    </footer>
+
+    <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

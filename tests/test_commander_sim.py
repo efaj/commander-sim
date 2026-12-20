@@ -1,0 +1,172 @@
+"""Unit tests for the standalone `commander_sim` package and Pyodide JSON bridge."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from commander_sim import (
+    audit_deck,
+    build_agent_optimization_prompt,
+    parse_decklist,
+    parse_spellbook_included,
+    profile_card,
+    resolve_bracket_profile,
+    simulate_deck,
+)
+from commander_sim.browser_entry import parse_deck_input_json, run_browser_simulation_json
+
+
+def _card(
+    name: str,
+    *,
+    mana_cost: str = "",
+    cmc: float = 0.0,
+    type_line: str = "Artifact",
+    oracle_text: str = "",
+    power: str = "",
+    color_identity: list[str] | None = None,
+    produced_mana: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "mana_cost": mana_cost,
+        "cmc": cmc,
+        "type_line": type_line,
+        "oracle_text": oracle_text,
+        "power": power,
+        "color_identity": color_identity or [],
+        "produced_mana": produced_mana or [],
+    }
+
+
+def _sample_deck_dicts() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    cmdr = _card(
+        "Arcane Tactician",
+        mana_cost="{1}{U}{B}",
+        cmc=3.0,
+        type_line="Legendary Creature — Human Wizard",
+        oracle_text="Whenever you cast an instant or sorcery spell, draw a card.",
+        power="2",
+        color_identity=["U", "B"],
+    )
+    main: list[dict[str, Any]] = []
+    for i in range(18):
+        main.append(
+            _card(f"Island {i}", type_line="Basic Land — Island", produced_mana=["U"], color_identity=["U"])
+            if i == 0
+            else _card("Island", type_line="Basic Land — Island", produced_mana=["U"])
+        )
+    for _ in range(18):
+        main.append(_card("Swamp", type_line="Basic Land — Swamp", produced_mana=["B"]))
+    main.append(
+        _card(
+            "Sol Ring",
+            mana_cost="{1}",
+            cmc=1.0,
+            type_line="Artifact",
+            oracle_text="{T}: Add {C}{C}.",
+            produced_mana=["C"],
+        )
+    )
+    main.append(
+        _card(
+            "Counterspell",
+            mana_cost="{U}{U}",
+            cmc=2.0,
+            type_line="Instant",
+            oracle_text="Counter target spell.",
+            color_identity=["U"],
+        )
+    )
+    for i in range(61):
+        main.append(
+            _card(
+                f"Scholarly Cantrip {i}",
+                mana_cost="{1}{U}",
+                cmc=2.0,
+                type_line="Instant",
+                oracle_text="Draw a card.",
+                color_identity=["U"],
+            )
+        )
+    return [cmdr], main
+
+
+def test_parse_decklist_and_json_bridge() -> None:
+    raw = "# Commander\n1x Arcane Tactician\n\n# Mainboard\n1x Sol Ring\n35x Island\n"
+    parsed = parse_decklist(raw, strict_100=False)
+    assert parsed.commanders == ["Arcane Tactician"]
+    assert len(parsed.mainboard) == 36
+    bridge = json.loads(parse_deck_input_json(raw))
+    assert bridge["commanders"] == ["Arcane Tactician"]
+    assert bridge["explicit_commander"] is True
+
+
+def test_simulate_audit_and_prompt() -> None:
+    cmdrs, main = _sample_deck_dicts()
+    cmdr_p = profile_card(cmdrs[0], is_commander=True)
+    main_p = [profile_card(c, is_commander=False) for c in main]
+
+    rep = simulate_deck(cmdr_p, main_p, runs=250, turns=8, seed=42, bracket=3)
+    audit = audit_deck(cmdr_p, main_p, bracket=3)
+    assert rep.runs == 250
+    assert rep.audit.land_count == audit.land_count == 36
+
+    prompt = build_agent_optimization_prompt(
+        cmdr_p,
+        main_p,
+        rep,
+        optimization_goal="b3_strict",
+        locked_cards=["Sol Ring"],
+        deck_name="Test Tactics",
+    )
+    assert "Sol Ring" in prompt
+    assert "Bracket 3" in prompt
+
+
+def test_browser_entry_single_and_ab() -> None:
+    cmdrs, main = _sample_deck_dicts()
+    main_b = list(main[:-1]) + [
+        _card(
+            "Arcane Signet",
+            mana_cost="{2}",
+            cmc=2.0,
+            type_line="Artifact",
+            oracle_text="{T}: Add one mana of any color in your commander's color identity.",
+            produced_mana=["U", "B"],
+        )
+    ]
+    payload = {
+        "bracket": 3,
+        "runs": 250,
+        "turns": 8,
+        "seed": 42,
+        "optimization_goal": "b3_anti_meta",
+        "constraints_note": "Keep budget reasonable",
+        "must_keep_cards": ["Counterspell"],
+        "profile_overrides": {"opponent_speed": "faster", "cmdr_cast_disrupt_prob": 0.3},
+        "deck_a": {
+            "label": "Deck A",
+            "deck_name": "Baseline",
+            "commanders": cmdrs,
+            "mainboard": main,
+            "explicit_commander": True,
+            "spellbook_included": [],
+        },
+        "deck_b": {
+            "label": "Deck B",
+            "deck_name": "Candidate",
+            "commanders": cmdrs,
+            "mainboard": main_b,
+            "explicit_commander": True,
+            "spellbook_included": [],
+        },
+    }
+    res = json.loads(run_browser_simulation_json(json.dumps(payload)))
+    assert res["bracket"] == 3
+    assert res["comparison"]["total_swaps"] == 1
+    assert "Arcane Signet" in res["comparison"]["added_in_b"]
+    assert "Counterspell" in res["agent_prompt_markdown"]
+    assert resolve_bracket_profile(2).bracket == 2
+    assert parse_spellbook_included([]) == []

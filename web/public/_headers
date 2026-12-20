@@ -1,0 +1,9 @@
+/*
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: geolocation=(), camera=(), microphone=()
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net https://api.scryfall.com https://backend.commanderspellbook.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; worker-src 'self' blob:
+
+/py/commander_sim.zip
+  Cache-Control: public, max-age=3600
