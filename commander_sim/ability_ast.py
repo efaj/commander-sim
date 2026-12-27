@@ -14,6 +14,9 @@ TriggerKind = Literal[
     "upkeep",
     "cast",
     "sacrifice",
+    "combat_begin",
+    "end_step",
+    "life_loss",
     "static",
     "activated",
 ]
@@ -22,6 +25,19 @@ EffectKind = Literal[
     "damage_each_opp",
     "drain_each_opp",
     "draw",
+    "pay_life_draw",
+    "extra_phase",
+    "draw_multiplier",
+    "damage_multiplier",
+    "cast_from_top",
+    "cost_reduction",
+    "trigger_multiplier",
+    "pillowfort_tax",
+    "forced_edict",
+    "board_protection",
+    "opp_hand_size_mod",
+    "opp_discard",
+    "opp_draw_limit",
     "create_tokens",
     "plus_counters",
     "blink_flicker",
@@ -77,6 +93,21 @@ _ETB_PING_RE = re.compile(
     r"deals (\d+|one|two|three|four|x) damage to each opponent",
     re.IGNORECASE,
 )
+_ARTIFACT_ETB_PING_RE = re.compile(
+    r"whenever (?:an|another) artifact(?: you control)? enters.*?"
+    r"(?:deals (\d+|one|two|three) damage to each opponent|each opponent loses (\d+|one|two|three) life)",
+    re.IGNORECASE,
+)
+_POWER_ETB_PING_RE = re.compile(
+    r"whenever (?:a|another) creature you control enters,\s*"
+    r"(?:it|this [a-z]+) deals damage equal to (?:its|that creature's) power to (?:any target|target|each opponent)",
+    re.IGNORECASE,
+)
+_SPELL_CAST_PING_RE = re.compile(
+    r"whenever you cast an? (instant or sorcery|noncreature) spell.*?"
+    r"(?:deals (\d+|one|two|three) damage to each opponent|each opponent loses (\d+|one|two|three) life)",
+    re.IGNORECASE,
+)
 _DIES_DRAIN_RE = re.compile(
     r"whenever (?:a|another) creature(?: you control)? dies.*?"
     r"(?:each opponent loses (\d+|one|two|three) life|deals (\d+|one|two|three) damage to (?:each opponent|target player|target opponent))",
@@ -88,6 +119,25 @@ _DIES_TRIGGER_MULT_RE = re.compile(
 )
 _ETB_TRIGGER_MULT_RE = re.compile(
     r"(?:entering|permanents entering).*?triggers? an additional time",
+    re.IGNORECASE,
+)
+_DRAW_MULT_RE = re.compile(
+    r"if you would draw a card(?: except the first one[^,]*)?,\s*draw (two|three|\d+) cards instead",
+    re.IGNORECASE,
+)
+_DAMAGE_MULT_RE = re.compile(
+    r"if a source(?: you control)? would deal(?: noncombat)? damage to "
+    r"(?:an opponent|a permanent or player|any target)[^,]*,\s*it deals (double|twice|triple|three times) that damage",
+    re.IGNORECASE,
+)
+_POWER_DOUBLE_RE = re.compile(
+    r"double the power(?: and toughness)? of each(?: other)? creature you control",
+    re.IGNORECASE,
+)
+_GENERAL_TRIGGER_MULT_RE = re.compile(
+    r"if (?:you casting or copying an instant or sorcery spell causes )?"
+    r"a triggered ability of (?:another |a )?(?:[a-z]+ )*(?:creature|permanent|shaman|wizard) you control"
+    r"(?: of the chosen type)? (?:to trigger|triggers),\s*(?:it|that ability) triggers an additional time",
     re.IGNORECASE,
 )
 _TOKEN_MULT_RE = re.compile(
@@ -117,6 +167,45 @@ _VOLTRON_BUFF_RE = re.compile(
     r"(?:creature tokens|creatures) you control get \+(\d+)/\+(\d+)",
     re.IGNORECASE,
 )
+_TRIBAL_LORD_RE = re.compile(
+    r"^(?:other\s+)?[a-z]+(?:\s+creatures)?\s+you\s+control(?:\s+of\s+the\s+chosen\s+type)?\s+get\s+\+(\d+)/\+(\d+)|"
+    r"^each legendary creature you control gets \+(\d+)/\+(\d+)",
+    re.IGNORECASE,
+)
+_CAST_FROM_TOP_RE = re.compile(
+    r"you may (?:play lands and cast spells|cast ([a-z ]+?) spells|play lands) from the top of your library",
+    re.IGNORECASE,
+)
+_COST_REDUCTION_RE = re.compile(
+    r"(?:the first\s+)?(instant and sorcery|instant or sorcery|artifact|enchantment|creature|noncreature)?\s*"
+    r"spells?(?:\s+you\s+cast)?(?:\s+of\s+the\s+chosen\s+type|\s+each\s+turn)?\s+costs?\s+\{(\d+)\}\s+less\s+to\s+cast",
+    re.IGNORECASE,
+)
+_FORCED_EDICT_RE = re.compile(
+    r"each (?:other )?(?:player|opponent) sacrifices a (?:nontoken )?creature",
+    re.IGNORECASE,
+)
+_OPP_HAND_REDUCE_RE = re.compile(
+    r"each opponent's maximum hand size is reduced by (\d+|one|two|three|four|five|six|seven)",
+    re.IGNORECASE,
+)
+_OPP_HAND_SET_RE = re.compile(
+    r"each (?:player's|opponent's) maximum hand size is (zero|\d+|one|two|three|four)",
+    re.IGNORECASE,
+)
+_OPP_DISCARD_HAND_RE = re.compile(
+    r"each (?:other )?(?:player|opponent) discards their hand",
+    re.IGNORECASE,
+)
+_OPP_DISCARD_EACH_RE = re.compile(
+    r"each (?:other )?(?:player|opponent) discards (\d+|a|an|one|two|three|four) cards?",
+    re.IGNORECASE,
+)
+_OPP_DISCARD_TARGET_RE = re.compile(
+    r"target (?:player|opponent) discards (\d+|a|an|one|two|three) cards?|"
+    r"target (?:player|opponent) reveals their hand\.[^\n]*?discards that card",
+    re.IGNORECASE,
+)
 _PER_EXPR_PATTERNS: tuple[tuple[re.Pattern[str], PerRef], ...] = (
     (re.compile(r"for each(?: other)? creature you control", re.IGNORECASE), "creatures_you_control"),
     (re.compile(r"for each card in your graveyard|for each permanent card in your graveyard", re.IGNORECASE), "graveyard_cards"),
@@ -144,6 +233,8 @@ class Clause(BaseModel):
     effect: EffectKind
     quantity: QuantityExpr = Field(default_factory=QuantityExpr)
     scope: str = "self"
+    cost_mana: int = 0
+    cost_life: int = 0
     raw: str = ""
 
 
@@ -155,6 +246,9 @@ class ReplacementModifiers(BaseModel):
     counter_additive: int = 0
     etb_trigger_multiplier: int = 1
     dies_trigger_multiplier: int = 1
+    draw_multiplier: int = 1
+    damage_multiplier: int = 1
+    cast_trigger_multiplier: int = 1
 
 
 class ParsedOracleAST(BaseModel):
@@ -181,6 +275,24 @@ def _extract_quantity(para_low: str, default_base: int = 1) -> QuantityExpr:
     return QuantityExpr(base=default_base, per="none")
 
 
+def _parse_activated_costs(lhs_low: str) -> tuple[int, int]:
+    """Extract (mana_cost, life_cost) from an activated ability's cost prefix."""
+    mana = 0
+    for sym in re.findall(r"\{([^}]+)\}", lhs_low):
+        s = sym.strip().lower()
+        if s in ("t", "q", "e", "x"):
+            continue
+        if s.isdigit():
+            mana += int(s)
+        elif s.startswith("2/"):
+            mana += 2
+        elif s in ("w", "u", "b", "r", "g", "c", "s") or "/" in s:
+            mana += 1
+    m_life = re.search(r"\bpay\s+(\d+)\s+life\b", lhs_low)
+    life = int(m_life.group(1)) if m_life else 0
+    return mana, life
+
+
 def _detect_trigger(para_low: str) -> TriggerKind:
     if re.search(r"when(?:ever)? .*?\benters\b", para_low):
         return "etb"
@@ -194,6 +306,17 @@ def _detect_trigger(para_low: str) -> TriggerKind:
         return "cast"
     if _SAC_OUTLET_RE.search(para_low) or re.search(r"whenever you sacrifice\b", para_low):
         return "sacrifice"
+    if "at the beginning of combat" in para_low or "at the beginning of each combat" in para_low:
+        return "combat_begin"
+    if (
+        "at the beginning of your end step" in para_low
+        or "at the beginning of each end step" in para_low
+        or "at the beginning of each of your postcombat main phases" in para_low
+        or "at the beginning of your postcombat main phase" in para_low
+    ):
+        return "end_step"
+    if re.search(r"whenever you lose life\b", para_low):
+        return "life_loss"
     if ":" in para_low:
         return "activated"
     return "static"
