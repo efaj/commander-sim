@@ -407,7 +407,67 @@ def parse_oracle_clauses(oracle_text: str, *, type_line: str = "") -> ParsedOrac
             )
             matched_any = True
 
-        # 2. ETB ping to each opponent
+        m_dm = _DRAW_MULT_RE.search(low)
+        if m_dm:
+            mult = _parse_num_token(m_dm.group(1), 2)
+            modifiers.draw_multiplier = max(modifiers.draw_multiplier, mult)
+            clauses.append(
+                Clause(
+                    trigger="static",
+                    effect="draw_multiplier",
+                    quantity=QuantityExpr(base=mult),
+                    scope="draw",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        m_dmg = _DAMAGE_MULT_RE.search(low)
+        if m_dmg:
+            g1 = m_dmg.group(1).lower()
+            mult = 3 if ("triple" in g1 or "three" in g1) else 2
+            modifiers.damage_multiplier = max(modifiers.damage_multiplier, mult)
+            clauses.append(
+                Clause(
+                    trigger="static",
+                    effect="damage_multiplier",
+                    quantity=QuantityExpr(base=mult),
+                    scope="damage",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+        elif _POWER_DOUBLE_RE.search(low):
+            clauses.append(
+                Clause(
+                    trigger=trig,
+                    effect="damage_multiplier",
+                    quantity=QuantityExpr(base=2),
+                    scope="combat_power",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        if _GENERAL_TRIGGER_MULT_RE.search(low):
+            if "instant or sorcery" in low:
+                modifiers.cast_trigger_multiplier = max(modifiers.cast_trigger_multiplier, 2)
+                g_scope = "cast"
+            else:
+                modifiers.etb_trigger_multiplier = max(modifiers.etb_trigger_multiplier, 2)
+                g_scope = "permanent_triggers"
+            clauses.append(
+                Clause(
+                    trigger="static",
+                    effect="trigger_multiplier",
+                    quantity=QuantityExpr(base=2),
+                    scope=g_scope,
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        # 2. ETB / artifact / power / spell-cast pings to each opponent
         m_ep = _ETB_PING_RE.search(low)
         if m_ep:
             amt = _parse_num_token(m_ep.group(1), 1)
@@ -417,6 +477,47 @@ def parse_oracle_clauses(oracle_text: str, *, type_line: str = "") -> ParsedOrac
                     effect="damage_each_opp",
                     quantity=_extract_quantity(low, amt),
                     scope="another_creature" if "another creature" in low else "creature_you_control",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        m_ap = _ARTIFACT_ETB_PING_RE.search(low)
+        if m_ap:
+            amt = _parse_num_token(m_ap.group(1) or m_ap.group(2), 1)
+            clauses.append(
+                Clause(
+                    trigger="etb",
+                    effect="damage_each_opp",
+                    quantity=QuantityExpr(base=amt),
+                    scope="artifact_you_control",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        if _POWER_ETB_PING_RE.search(low):
+            clauses.append(
+                Clause(
+                    trigger="etb",
+                    effect="damage_each_opp",
+                    quantity=QuantityExpr(base=2),
+                    scope="creature_power_etb",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        m_sp = _SPELL_CAST_PING_RE.search(low)
+        if m_sp:
+            amt = _parse_num_token(m_sp.group(2) or m_sp.group(3), 1)
+            sp_scope = "instant_sorcery" if "instant" in m_sp.group(1).lower() else "noncreature"
+            clauses.append(
+                Clause(
+                    trigger="cast",
+                    effect="damage_each_opp",
+                    quantity=QuantityExpr(base=amt),
+                    scope=sp_scope,
                     raw=raw_p,
                 )
             )
@@ -468,7 +569,7 @@ def parse_oracle_clauses(oracle_text: str, *, type_line: str = "") -> ParsedOrac
             )
             matched_any = True
 
-        # 6. Voltron / combat buff
+        # 6. Voltron / combat buff / tribal lords
         m_vb = _VOLTRON_BUFF_RE.search(low)
         if m_vb:
             p_str = m_vb.group(1) or m_vb.group(3) or m_vb.group(5)
@@ -483,6 +584,187 @@ def parse_oracle_clauses(oracle_text: str, *, type_line: str = "") -> ParsedOrac
                 )
             )
             matched_any = True
+        else:
+            m_tl = _TRIBAL_LORD_RE.search(low)
+            if m_tl and "this creature gets" not in low:
+                p_str = m_tl.group(1) or m_tl.group(3)
+                buff = int(p_str) if p_str and p_str.isdigit() else 1
+                clauses.append(
+                    Clause(
+                        trigger="static",
+                        effect="voltron_buff",
+                        quantity=_extract_quantity(low, buff),
+                        scope="creatures_you_control",
+                        raw=raw_p,
+                    )
+                )
+                matched_any = True
+
+        # 6b. Activated / triggered life-for-cards
+        if ":" in low:
+            lhs_a, rhs_a = low.split(":", 1)
+            c_mana, c_life = _parse_activated_costs(lhs_a)
+            if c_life > 0 and "next end step" not in rhs_a:
+                m_pld = re.search(r"\bdraw\s+(\d+|a|an|one|two|three|four|five|six|seven)\s+cards?\b", rhs_a)
+                if m_pld:
+                    clauses.append(
+                        Clause(
+                            trigger=trig,
+                            effect="pay_life_draw",
+                            quantity=QuantityExpr(base=_parse_num_token(m_pld.group(1), 1)),
+                            cost_mana=c_mana,
+                            cost_life=c_life,
+                            scope="self",
+                            raw=raw_p,
+                        )
+                    )
+                    matched_any = True
+        elif "whenever you lose life, draw that many cards" in low:
+            clauses.append(
+                Clause(
+                    trigger="life_loss",
+                    effect="pay_life_draw",
+                    quantity=QuantityExpr(base=2),
+                    cost_mana=1,
+                    cost_life=2,
+                    scope="life_loss_trigger",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        # 6c. Extra beginning / upkeep / combat phases
+        if "additional beginning phase" in low or "additional upkeep step" in low or "additional combat phase" in low:
+            c_mana, c_life = _parse_activated_costs(low.split(":", 1)[0]) if ":" in low else (0, 0)
+            ph_scope = (
+                "beginning"
+                if "additional beginning phase" in low
+                else ("upkeep" if "additional upkeep step" in low else "combat")
+            )
+            clauses.append(
+                Clause(
+                    trigger=trig,
+                    effect="extra_phase",
+                    scope=ph_scope,
+                    cost_mana=c_mana,
+                    cost_life=c_life,
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        # 6d. Play / cast from top of library
+        m_top = _CAST_FROM_TOP_RE.search(low)
+        if m_top:
+            raw_t = (m_top.group(1) or "").strip().lower()
+            if "play lands and cast spells" in m_top.group(0).lower() or raw_t in ("", "nonland"):
+                t_scope = "any"
+            elif "creature" in raw_t:
+                t_scope = "creature"
+            elif "artifact" in raw_t:
+                t_scope = "artifact"
+            elif "instant" in raw_t or "sorcery" in raw_t:
+                t_scope = "instant_sorcery"
+            else:
+                t_scope = "land"
+            clauses.append(
+                Clause(
+                    trigger="static",
+                    effect="cast_from_top",
+                    scope=t_scope,
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        # 6e. Chosen-type / first-spell cost reducers
+        m_cr = _COST_REDUCTION_RE.search(low)
+        if m_cr:
+            raw_s = (m_cr.group(1) or "").strip().lower()
+            if raw_s in ("instant and sorcery", "instant or sorcery"):
+                cr_scope = "instant_sorcery"
+            elif raw_s in ("artifact", "enchantment", "creature"):
+                cr_scope = raw_s
+            else:
+                cr_scope = "all"
+            clauses.append(
+                Clause(
+                    trigger="static",
+                    effect="cost_reduction",
+                    quantity=QuantityExpr(base=int(m_cr.group(2))),
+                    scope=cr_scope,
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        # 6f. Pillowfort, forced edicts & board protection grants
+        if "creatures can't attack you unless their controller pays" in low or "creatures your opponents control enter tapped" in low:
+            clauses.append(
+                Clause(
+                    trigger="static",
+                    effect="pillowfort_tax",
+                    scope="attack_tax",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        if _FORCED_EDICT_RE.search(low):
+            clauses.append(
+                Clause(
+                    trigger=trig,
+                    effect="forced_edict",
+                    scope="each_opp_or_player",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+            matched_any = True
+
+        if re.search(
+            r"(?:other )?(?:creatures|permanents) you control have [^\n.]*\b(?:indestructible|hexproof|shroud)\b|"
+            r"enchanted (?:creature|permanent) (?:has|is) [^\n.]*\b(?:indestructible|hexproof|shroud)\b",
+            low,
+        ):
+            clauses.append(
+                Clause(
+                    trigger="static",
+                    effect="board_protection",
+                    scope="static_shield",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+        elif ":" in low:
+            lhs_p, rhs_p = low.split(":", 1)
+            if "sacrifice this " in lhs_p and re.search(
+                r"creatures you control gain [^\n.]*\b(?:indestructible|hexproof|protection)\b",
+                rhs_p,
+            ):
+                clauses.append(
+                    Clause(
+                        trigger=trig,
+                        effect="board_protection",
+                        scope="sacrifice_shield",
+                        raw=raw_p,
+                    )
+                )
+                matched_any = True
+            elif re.search(
+                r"(?:another )?target creature you control gains (?:protection|shroud|hexproof|indestructible)",
+                rhs_p,
+            ):
+                clauses.append(
+                    Clause(
+                        trigger=trig,
+                        effect="board_protection",
+                        scope="target_shield",
+                        raw=raw_p,
+                    )
+                )
+                matched_any = True
 
         # 7. General draw / token / +1/+1 counter / mana / recursion fallback classification
         if not matched_any:
