@@ -1,0 +1,7 @@
+{
+  "coverage": {
+    "command": "coverage run -m pytest -q && coverage json -o coverage.json",
+    "report_path": "coverage.json",
+    "mode": "warn"
+  }
+}
