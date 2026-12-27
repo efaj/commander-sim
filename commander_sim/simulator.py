@@ -6517,8 +6517,12 @@ def simulate_deck(
                         )
                         if auto_src is not None:
                             auto_counter_used_turn[id(auto_src)] = turn
-                            stopped = True
-                            disruptions_used += 1
+                            unbaited_prob = (
+                                0.35 if prof.bracket >= 5 else (0.50 if prof.bracket == 4 else 0.75)
+                            )
+                            if rng.random() < unbaited_prob:
+                                stopped = True
+                                disruptions_used += 1
                     if not stopped and any(b.is_stax_piece for b in _active_permanents()) and rng.random() < 0.55:
                         stopped = True
                         disruptions_used += 1

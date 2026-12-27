@@ -2047,8 +2047,7 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         re.search(r"discard\b[^:\n]*:\s*exile\b[^\n]*\breturn it to the battlefield", oracle_low)
     )
     has_intrinsic_self_protection = (not is_instant_or_sorcery and not is_land) and (
-        auto_counter_per_turn
-        or opp_cast_restriction_stax
+        opp_cast_restriction_stax
         or "can't be targeted" in oracle_low
         or "hexproof" in keywords
         or "shroud" in keywords

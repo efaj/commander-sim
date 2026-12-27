@@ -170,3 +170,22 @@ def test_browser_entry_single_and_ab() -> None:
     assert "Counterspell" in res["agent_prompt_markdown"]
     assert resolve_bracket_profile(2).bracket == 2
     assert parse_spellbook_included([]) == []
+def test_auto_counter_per_turn_not_implied_self_protection() -> None:
+    """Baitable once-per-turn spell counters must not imply full intrinsic self-protection."""
+    boss = profile_card(
+        _card(
+            "Synthetic Counter Boss",
+            mana_cost="{5}{U}{U}",
+            cmc=7.0,
+            type_line="Legendary Creature — Praetor",
+            oracle_text=(
+                "Whenever an opponent casts an artifact, instant, or sorcery spell, "
+                "counter that spell. This ability triggers only once each turn."
+            ),
+            power="5",
+            color_identity=["U"],
+        )
+    )
+    assert boss.auto_counter_per_turn is True
+    assert boss.has_intrinsic_self_protection is False
+
