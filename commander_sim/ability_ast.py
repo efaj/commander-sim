@@ -16,6 +16,7 @@ TriggerKind = Literal[
     "sacrifice",
     "combat_begin",
     "end_step",
+    "next_main_phase",
     "life_loss",
     "static",
     "activated",
@@ -24,6 +25,7 @@ TriggerKind = Literal[
 EffectKind = Literal[
     "damage_each_opp",
     "drain_each_opp",
+    "counter_spell",
     "draw",
     "pay_life_draw",
     "extra_phase",
@@ -61,6 +63,7 @@ PerRef = Literal[
     "artifacts",
     "counters",
     "tokens",
+    "countered_spell_mv",
 ]
 
 _WORD_NUMBERS: dict[str, int] = {
@@ -216,6 +219,7 @@ _PER_EXPR_PATTERNS: tuple[tuple[re.Pattern[str], PerRef], ...] = (
     (re.compile(r"for each artifact you control", re.IGNORECASE), "artifacts"),
     (re.compile(r"for each (?:counter|\+1/\+1 counter) on", re.IGNORECASE), "counters"),
     (re.compile(r"for each token you control", re.IGNORECASE), "tokens"),
+    (re.compile(r"equal to that spell's mana value|where x is that spell's mana value", re.IGNORECASE), "countered_spell_mv"),
 )
 
 
@@ -315,6 +319,8 @@ def _detect_trigger(para_low: str) -> TriggerKind:
         or "at the beginning of your postcombat main phase" in para_low
     ):
         return "end_step"
+    if "at the beginning of your next main phase" in para_low or "at the beginning of your next precombat main phase" in para_low:
+        return "next_main_phase"
     if re.search(r"whenever you lose life\b", para_low):
         return "life_loss"
     if ":" in para_low:
@@ -852,6 +858,43 @@ def parse_oracle_clauses(oracle_text: str, *, type_line: str = "") -> ParsedOrac
                     )
                 )
                 matched_any = True
+
+        # 6h. Counterspells with delayed next-main-phase mana or MV-scaled token/treasure refunds
+        if re.search(r"\bcounter target [^\n.]*\bspell\b", low):
+            clauses.append(
+                Clause(
+                    trigger="cast",
+                    effect="counter_spell",
+                    scope="noncreature" if "noncreature spell" in low else "any",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+            if "at the beginning of your next" in low and "main phase" in low and "add " in low:
+                clauses.append(
+                    Clause(
+                        trigger="next_main_phase",
+                        effect="mana_or_treasure",
+                        quantity=_extract_quantity(low, 1),
+                        scope=(
+                            "any_color_mana"
+                            if ("any combination of colors" in low or "any one color" in low)
+                            else "colorless_mana"
+                        ),
+                        raw=raw_p,
+                    )
+                )
+            m_ct = re.search(r"create (\d+|a|an|one|two|three|four|x)\s+.*?tokens?", low)
+            if m_ct:
+                clauses.append(
+                    Clause(
+                        trigger="cast",
+                        effect="mana_or_treasure" if "treasure token" in low else "create_tokens",
+                        quantity=_extract_quantity(low, _parse_num_token(m_ct.group(1), 1)),
+                        scope="treasure" if "treasure token" in low else "self",
+                        raw=raw_p,
+                    )
+                )
 
         # 7. General draw / token / +1/+1 counter / mana / recursion fallback classification
         if not matched_any:
