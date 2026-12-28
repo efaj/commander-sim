@@ -721,6 +721,93 @@ def parse_oracle_clauses(oracle_text: str, *, type_line: str = "") -> ParsedOrac
             )
             matched_any = True
 
+        # 6g. Opponent hand size modifiers, discards & extra-draw locks
+        m_hr = _OPP_HAND_REDUCE_RE.search(low)
+        if m_hr:
+            amt = _parse_num_token(m_hr.group(1), 7)
+            clauses.append(
+                Clause(
+                    trigger="static",
+                    effect="opp_hand_size_mod",
+                    quantity=QuantityExpr(base=amt),
+                    scope="each_opponent",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+        else:
+            m_hs = _OPP_HAND_SET_RE.search(low)
+            if m_hs:
+                raw_sz = m_hs.group(1).lower()
+                target_sz = 0 if raw_sz == "zero" else _parse_num_token(raw_sz, 4)
+                red = max(0, 7 - target_sz)
+                clauses.append(
+                    Clause(
+                        trigger="static",
+                        effect="opp_hand_size_mod",
+                        quantity=QuantityExpr(base=red),
+                        scope="each_opponent",
+                        raw=raw_p,
+                    )
+                )
+                matched_any = True
+
+        if _OPP_DISCARD_HAND_RE.search(low):
+            clauses.append(
+                Clause(
+                    trigger=trig,
+                    effect="opp_discard",
+                    quantity=QuantityExpr(base=7),
+                    scope="each_opponent",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+        else:
+            m_de = _OPP_DISCARD_EACH_RE.search(low)
+            if m_de:
+                clauses.append(
+                    Clause(
+                        trigger=trig,
+                        effect="opp_discard",
+                        quantity=QuantityExpr(base=_parse_num_token(m_de.group(1), 1)),
+                        scope="each_opponent",
+                        raw=raw_p,
+                    )
+                )
+                matched_any = True
+            else:
+                m_dt = _OPP_DISCARD_TARGET_RE.search(low)
+                if m_dt:
+                    amt = _parse_num_token(m_dt.group(1), 1) if m_dt.group(1) else 1
+                    clauses.append(
+                        Clause(
+                            trigger=trig,
+                            effect="opp_discard",
+                            quantity=QuantityExpr(base=amt),
+                            scope="target_opponent",
+                            raw=raw_p,
+                        )
+                    )
+                    matched_any = True
+
+        if (
+            "each opponent can't draw more than one card each turn" in low
+            or "each player can't draw more than one card each turn" in low
+            or (
+                "whenever an opponent draws a card except the first one" not in low
+                and "if an opponent would draw a card except the first one" in low
+            )
+        ):
+            clauses.append(
+                Clause(
+                    trigger="static",
+                    effect="opp_draw_limit",
+                    quantity=QuantityExpr(base=1),
+                    scope="each_opponent",
+                    raw=raw_p,
+                )
+            )
             matched_any = True
 
         if re.search(
