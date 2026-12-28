@@ -373,6 +373,23 @@ class _SimCard:
             or card.ast_counter_additive > 0
             or card.ast_etb_multiplier > 1
             or card.ast_dies_multiplier > 1
+            or card.activated_pay_life_draw_count > 0
+            or card.extra_beginning_phase
+            or card.ast_extra_upkeep
+            or card.ast_extra_combat
+            or card.ast_activated_extra_combat_cost > 0
+            or card.ast_draw_multiplier > 1
+            or card.ast_damage_multiplier > 1
+            or card.ast_cast_trigger_multiplier > 1
+            or card.ast_artifact_etb_ping > 0
+            or card.ast_spell_cast_ping > 0
+            or card.ast_topdeck_scope != "none"
+            or card.ast_pillowfort
+            or card.ast_repeatable_edict
+            or card.ast_board_protection
+            or card.ast_opp_max_hand_reduction > 0
+            or card.ast_opp_discard_each > 0
+            or card.ast_opp_extra_draw_lock
             or card.creature_untap_multiplier > 1
             or card.equipped_each_combat_untap
             or card.grants_activated_ability_haste
@@ -1664,9 +1681,15 @@ def simulate_deck(
             if left_gy_from_mill:
                 _on_cards_leave_gy(left_gy_from_mill)
 
-        def _draw(count: int) -> None:
+        def _draw(count: int, *, is_natural_draw_step: bool = False) -> None:
             nonlocal cards_seen
-            for _ in range(min(count, len(library))):
+            if count <= 0:
+                return
+            eff_count = count
+            if not is_natural_draw_step:
+                d_mult = max([p.ast_draw_multiplier for p in _active_permanents()] or [1])
+                eff_count = min(14, count * min(3, d_mult))
+            for _ in range(min(eff_count, len(library))):
                 hand.append(library.popleft())
                 cards_seen += 1
 
@@ -1707,8 +1730,13 @@ def simulate_deck(
             if summoning_sick_new:
                 summoning_sick_tokens += eff_n
             etb_ping = sum(p.ast_etb_ping for p in _active_permanents() if p.ast_etb_ping > 0)
+            dmg_mult = min(3, max([p.ast_damage_multiplier for p in _active_permanents()] or [1]))
             if etb_ping > 0:
-                cumulative_drain += etb_ping * eff_n
+                cumulative_drain += etb_ping * eff_n * dmg_mult
+            if "artifact_token" in sset:
+                art_ping = sum(p.ast_artifact_etb_ping for p in _active_permanents() if p.ast_artifact_etb_ping > 0)
+                if art_ping > 0:
+                    cumulative_drain += art_ping * eff_n * dmg_mult
             if any(p.lifegain_on_creature_etb for p in _active_permanents()):
                 lg_amt = eff_p * eff_n
                 life_total += lg_amt
@@ -1769,13 +1797,17 @@ def simulate_deck(
             )
 
         def _gain_treasures(base_n: int) -> None:
-            nonlocal treasure_count, total_treasures_created
+            nonlocal treasure_count, total_treasures_created, cumulative_drain
             if base_n <= 0:
                 return
             bonus_tr = sum(p.bonus_treasure_amount for p in _active_permanents())
             gained = base_n + bonus_tr
             treasure_count += gained
             total_treasures_created += gained
+            art_ping = sum(p.ast_artifact_etb_ping for p in _active_permanents() if p.ast_artifact_etb_ping > 0)
+            if art_ping > 0:
+                dmg_mult = min(3, max([p.ast_damage_multiplier for p in _active_permanents()] or [1]))
+                cumulative_drain += art_ping * gained * dmg_mult
 
         def _matches_subtype(card_obj: Any, sub: str) -> bool:
             return sub == "any" or card_obj.is_changeling or (sub in card_obj.subtypes)
@@ -2650,7 +2682,7 @@ def simulate_deck(
                 silence_active_this_turn
                 or (perm is not None and perm.has_intrinsic_self_protection)
                 or any(
-                    b is not perm and b.grants_protection_or_silence
+                    b is not perm and (b.grants_protection_or_silence or b.ast_board_protection)
                     for b in battlefield
                 )
                 or any(
@@ -2868,6 +2900,17 @@ def simulate_deck(
                 gain = perm.etb_or_attack_lifegain * mult
                 life_total += gain
                 _trigger_lifegain(gain)
+            if (
+                perm.activated_pay_life_draw_cost > 0
+                and perm.activated_pay_life_draw_count > 0
+                and perm.activated_pay_life_draw_mana == 0
+            ):
+                for _ in range(2):
+                    if life_total > perm.activated_pay_life_draw_cost + 7 and len(hand) < 12:
+                        life_total -= perm.activated_pay_life_draw_cost
+                        _draw(perm.activated_pay_life_draw_count)
+                    else:
+                        break
             if perm.land_mana_doubler_scope == "imprint_land":
                 imp_idx = next((i for i, lnd in enumerate(lands_in_play) if lnd.is_basic), None)
                 if imp_idx is not None:
@@ -3243,15 +3286,21 @@ def simulate_deck(
                 cards_seen += 1
 
         def _on_spell_cast(card: Any, *, is_inst_sorc: bool) -> None:
-            nonlocal treasure_count, total_treasures_created, cards_seen, mana_left
+            nonlocal treasure_count, total_treasures_created, cards_seen, mana_left, cumulative_drain
             sources = list(battlefield) + [
                 cm for idx, cm in enumerate(cmdrs) if cmdr_on_board[idx] or cm.has_eminence
             ]
+            cast_mult = max([s.ast_cast_trigger_multiplier for s in sources] or [1])
+            dmg_mult = min(3, max([s.ast_damage_multiplier for s in sources] or [1]))
             for src in sources:
                 if src.storm_mana_on_cast > 0 and (src in battlefield or any(cmdr_on_board[i] and cmdrs[i] is src for i in range(len(cmdrs)))):
                     mana_left += src.storm_mana_on_cast
                 if src.surveil_on_noncreature_cast > 0 and not card.is_creature:
                     _mill(src.surveil_on_noncreature_cast)
+                if src.ast_spell_cast_ping > 0 and (
+                    is_inst_sorc or (src.ast_spell_cast_ping_noncreature and not card.is_creature)
+                ):
+                    cumulative_drain += src.ast_spell_cast_ping * cast_mult * dmg_mult
                 if src.flicker_on_noncreature_cast and not card.is_creature:
                     rock_tgts = [
                         p
@@ -3982,6 +4031,18 @@ def simulate_deck(
                     if land_idx is not None:
                         hand.append(_lib_pop_at(land_idx))
                         cards_seen += 1
+                if perm.ast_topdeck_scope != "none" and library:
+                    top_c = library[0]
+                    sc_t = perm.ast_topdeck_scope
+                    if (
+                        sc_t == "any"
+                        or (sc_t == "land" and top_c.is_land)
+                        or (sc_t == "creature" and top_c.is_creature)
+                        or (sc_t == "artifact" and (top_c.is_artifact or not top_c.card_colors))
+                        or (sc_t == "instant_sorcery" and top_c.is_instant_or_sorcery)
+                    ):
+                        hand.append(library.popleft())
+                        cards_seen += 1
                 if perm.recurring_impulse > 0 and library:
                     imp = library.popleft()
                     impulse_zone.append((imp, turn + 1))
@@ -4005,6 +4066,19 @@ def simulate_deck(
                         )
                         hand.remove(disc)
                         graveyard.append(disc)
+                elif perm.activated_pay_life_draw_cost > 0 and perm.activated_pay_life_draw_count > 0:
+                    if perm.activated_pay_life_draw_mana == 0:
+                        if life_total > perm.activated_pay_life_draw_cost + 10 and len(hand) < 8:
+                            life_total -= perm.activated_pay_life_draw_cost
+                            _draw(perm.activated_pay_life_draw_count)
+                    elif (
+                        life_total > perm.activated_pay_life_draw_cost + 10
+                        and len(hand) < 7
+                        and _available_mana_for_turn() >= perm.activated_pay_life_draw_mana + 2
+                    ):
+                        tapped_mana_this_turn += perm.activated_pay_life_draw_mana
+                        life_total -= perm.activated_pay_life_draw_cost
+                        _draw(perm.activated_pay_life_draw_count)
                 elif (
                     perm.draw_engine
                     and not perm.is_planeswalker
@@ -4137,6 +4211,9 @@ def simulate_deck(
                     if perm.etb_or_attack_lifegain > 0:
                         life_total += perm.etb_or_attack_lifegain
                         _trigger_lifegain(perm.etb_or_attack_lifegain)
+                    if perm.has_lifelink and perm.is_creature and perm.power > 0 and id(perm) not in summoning_sick:
+                        life_total += perm.power
+                        _trigger_lifegain(perm.power)
                     if perm.etb_or_attack_hand_land_drop:
                         hand_lnds = [c for c in hand if c.is_land and not c.is_mdfc_land]
                         if hand_lnds:
@@ -6360,7 +6437,20 @@ def simulate_deck(
                     if any(b.is_anthem_finisher for b in battlefield)
                     else 0
                 )
-                return b_pow + l_bon + a_bon
+                raw_total = b_pow + l_bon + a_bon
+                has_ready_attacker = (
+                    any(b.is_creature and id(b) not in summoning_sick for b in battlefield)
+                    or (tokens_count - summoning_sick_tokens) > 0
+                    or any(
+                        cmdr_on_board[i] and cmdrs[i].is_creature and id(cmdrs[i]) not in summoning_sick
+                        for i in range(len(cmdrs))
+                    )
+                )
+                if has_ready_attacker:
+                    dmg_mult = min(3, max([p.ast_damage_multiplier for p in _active_permanents()] or [1]))
+                    if dmg_mult > 1:
+                        return raw_total * dmg_mult
+                return raw_total
 
             def _is_win_ready_now(b_pow: int) -> bool:
                 if combo_assembled:
@@ -6445,8 +6535,24 @@ def simulate_deck(
                     if n_necro > 0:
                         life_total -= n_necro
                         _draw(n_necro)
-                if perm.hand_lock_stax:
-                    active_hand_locks.add(id(perm))
+                if perm.extra_beginning_phase:
+                    _draw(1)
+                    for up in battlefield:
+                        if up.upkeep_tokens > 0:
+                            _add_tokens(
+                                up.upkeep_tokens,
+                                up.spawned_token_colors,
+                                up.tok_subs_frozen,
+                                power=up.spawned_token_power,
+                            )
+                        if up.each_upkeep_tokens > 0:
+                            _add_tokens(
+                                up.each_upkeep_tokens,
+                                up.spawned_token_colors,
+                                up.tok_subs_frozen,
+                                power=up.spawned_token_power,
+                            )
+                    mana_left = max(mana_left, _available_mana_for_turn())
             for i, cm in enumerate(cmdrs):
                 if cmdr_on_board[i]:
                     if cm.end_step_draw > 0:

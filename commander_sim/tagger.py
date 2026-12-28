@@ -275,6 +275,11 @@ class CardProfile(BaseModel):
     growing_tap_draw: bool = False
     etb_turn_protection: bool = False
     pay_life_end_step_draw: bool = False
+    activated_pay_life_draw_cost: int = 0
+    activated_pay_life_draw_count: int = 0
+    activated_pay_life_draw_mana: int = 0
+    has_lifelink: bool = False
+    extra_beginning_phase: bool = False
     surveil_on_noncreature_cast: int = 0
     grants_turn_gy_play: bool = False
     casts_from_opp_gy: bool = False
@@ -429,6 +434,26 @@ class CardProfile(BaseModel):
     ast_counter_additive: int = 0
     ast_etb_multiplier: int = 1
     ast_dies_multiplier: int = 1
+    ast_extra_upkeep: bool = False
+    ast_extra_combat: bool = False
+    ast_activated_extra_combat_cost: int = 0
+    ast_draw_multiplier: int = 1
+    ast_damage_multiplier: int = 1
+    ast_cast_trigger_multiplier: int = 1
+    ast_artifact_etb_ping: int = 0
+    ast_spell_cast_ping: int = 0
+    ast_spell_cast_ping_noncreature: bool = False
+    ast_topdeck_scope: Literal[
+        "none", "any", "creature", "artifact", "instant_sorcery", "land"
+    ] = "none"
+    ast_pillowfort: bool = False
+    ast_repeatable_edict: bool = False
+    ast_board_protection: bool = False
+    ast_opp_max_hand_reduction: int = 0
+    ast_opp_discard_each: int = 0
+    ast_opp_discard_target: int = 0
+    ast_opp_discard_trigger: str = ""
+    ast_opp_extra_draw_lock: bool = False
     ast_clause_count: int = 0
     ast_unparsed_clauses: list[str] = Field(default_factory=list)
 
@@ -1129,6 +1154,9 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
             "at the beginning of your end step, you may pay any amount of life" in no_reminder_oracle
             and "draw that many cards" in no_reminder_oracle
         )
+    )
+    has_lifelink = (not is_land and not is_instant_or_sorcery) and (
+        "lifelink" in keywords or "lifelink" in no_reminder_oracle
     )
     snc_m = (
         re.search(r"whenever you cast a noncreature spell,\s*surveil\s+(\d+)", no_reminder_oracle)
@@ -3028,18 +3056,162 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
 
     is_perm = not is_instant_or_sorcery and not is_land
     oracle_ast = parse_oracle_clauses(front_oracle, type_line=front_type)
+    pay_life_clauses = [cl for cl in oracle_ast.clauses if cl.effect == "pay_life_draw"] if is_perm else []
+    if pay_life_clauses:
+        best_pld = max(pay_life_clauses, key=lambda cl: (cl.quantity.base, -cl.cost_mana, -cl.cost_life))
+        activated_pay_life_draw_cost = best_pld.cost_life
+        activated_pay_life_draw_count = best_pld.quantity.base
+        activated_pay_life_draw_mana = best_pld.cost_mana
+    else:
+        activated_pay_life_draw_cost = 0
+        activated_pay_life_draw_count = 0
+        activated_pay_life_draw_mana = 0
+    extra_beginning_phase = is_perm and any(
+        cl.effect == "extra_phase" and cl.scope == "beginning" for cl in oracle_ast.clauses
+    )
+    ast_extra_upkeep = is_perm and any(
+        cl.effect == "extra_phase" and cl.scope == "upkeep" for cl in oracle_ast.clauses
+    )
+    ast_extra_combat = (not is_land) and any(
+        cl.effect == "extra_phase" and cl.scope == "combat" and cl.cost_mana == 0
+        for cl in oracle_ast.clauses
+    )
+    ast_activated_extra_combat_cost = (
+        max(
+            (
+                cl.cost_mana
+                for cl in oracle_ast.clauses
+                if cl.effect == "extra_phase" and cl.scope == "combat" and cl.cost_mana > 0
+            ),
+            default=0,
+        )
+        if is_perm
+        else 0
+    )
+    ast_draw_multiplier = oracle_ast.modifiers.draw_multiplier if is_perm else 1
+    ast_damage_multiplier = (
+        max(
+            [
+                oracle_ast.modifiers.damage_multiplier,
+                *(cl.quantity.base for cl in oracle_ast.clauses if cl.effect == "damage_multiplier"),
+            ]
+        )
+        if is_perm
+        else 1
+    )
+    ast_cast_trigger_multiplier = oracle_ast.modifiers.cast_trigger_multiplier if is_perm else 1
     ast_etb_ping = (
         max(
             (
                 cl.quantity.base
                 for cl in oracle_ast.clauses
-                if cl.trigger == "etb" and cl.effect == "damage_each_opp"
+                if cl.trigger == "etb"
+                and cl.effect == "damage_each_opp"
+                and cl.scope != "artifact_you_control"
             ),
             default=0,
         )
-        if is_perm and not is_devotion_drain
+        if is_perm and not is_devotion_drain and drain_on_event == 0
         else 0
     )
+    ast_artifact_etb_ping = (
+        max(
+            (
+                cl.quantity.base
+                for cl in oracle_ast.clauses
+                if cl.trigger == "etb"
+                and cl.effect == "damage_each_opp"
+                and cl.scope == "artifact_you_control"
+            ),
+            default=0,
+        )
+        if is_perm and drain_on_event == 0
+        else 0
+    )
+    ast_spell_cast_ping = (
+        max(
+            (
+                cl.quantity.base
+                for cl in oracle_ast.clauses
+                if cl.trigger == "cast" and cl.effect == "damage_each_opp"
+            ),
+            default=0,
+        )
+        if is_perm and drain_on_event == 0
+        else 0
+    )
+    ast_spell_cast_ping_noncreature = is_perm and any(
+        cl.trigger == "cast" and cl.effect == "damage_each_opp" and cl.scope == "noncreature"
+        for cl in oracle_ast.clauses
+    )
+    topdeck_clauses = [cl for cl in oracle_ast.clauses if cl.effect == "cast_from_top"]
+    ast_topdeck_scope: Literal[
+        "none", "any", "creature", "artifact", "instant_sorcery", "land"
+    ] = (
+        topdeck_clauses[0].scope  # type: ignore[assignment]
+        if (is_perm and not is_topdeck_engine and topdeck_clauses)
+        else "none"
+    )
+    ast_pillowfort = (
+        is_perm
+        and not is_stax_piece
+        and any(cl.effect == "pillowfort_tax" for cl in oracle_ast.clauses)
+    )
+    ast_repeatable_edict = is_perm and any(
+        cl.effect == "forced_edict" and cl.trigger in ("dies", "upkeep")
+        for cl in oracle_ast.clauses
+    )
+    if (
+        not is_interaction
+        and not is_wincon
+        and any(cl.effect == "forced_edict" for cl in oracle_ast.clauses)
+    ):
+        is_interaction = True
+        interaction_kind = (
+            "board_wipe"
+            if ("thirteen or more" in oracle_low or ast_repeatable_edict)
+            else "spot_removal"
+        )
+    ast_board_protection = (
+        is_perm
+        and not grants_creature_shroud_hexproof
+        and not grants_protection_or_silence
+        and any(cl.effect == "board_protection" for cl in oracle_ast.clauses)
+    )
+    ast_opp_max_hand_reduction = (
+        max(
+            (cl.quantity.base for cl in oracle_ast.clauses if cl.effect == "opp_hand_size_mod"),
+            default=0,
+        )
+        if is_perm
+        else 0
+    )
+    opp_disc_each_cls = [
+        cl for cl in oracle_ast.clauses if cl.effect == "opp_discard" and cl.scope == "each_opponent"
+    ] if not is_land else []
+    opp_disc_tgt_cls = [
+        cl for cl in oracle_ast.clauses if cl.effect == "opp_discard" and cl.scope == "target_opponent"
+    ] if not is_land else []
+    ast_opp_discard_each = max((cl.quantity.base for cl in opp_disc_each_cls), default=0)
+    ast_opp_discard_target = max((cl.quantity.base for cl in opp_disc_tgt_cls), default=0)
+    all_disc_cls = opp_disc_each_cls + opp_disc_tgt_cls
+    ast_opp_discard_trigger = (
+        max(all_disc_cls, key=lambda cl: (1 if cl.scope == "each_opponent" else 0, cl.quantity.base)).trigger
+        if all_disc_cls
+        else ""
+    )
+    ast_opp_extra_draw_lock = is_perm and any(
+        cl.effect == "opp_draw_limit" for cl in oracle_ast.clauses
+    )
+    hand_lock_stax = is_perm and (
+        ast_opp_max_hand_reduction >= 5
+        or (ast_opp_discard_each >= 7 and ast_opp_discard_trigger == "end_step")
+    )
+    if is_perm and cost_reducer_amount == 0 and not token_spell_cost_reduction:
+        cr_clauses = [cl for cl in oracle_ast.clauses if cl.effect == "cost_reduction"]
+        if cr_clauses:
+            cost_reducer_amount = cr_clauses[0].quantity.base
+            cost_reducer_scope = cr_clauses[0].scope  # type: ignore[assignment]
     ast_dies_drain = (
         max(
             (
@@ -3221,6 +3393,11 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         growing_tap_draw=growing_tap_draw,
         etb_turn_protection=etb_turn_protection,
         pay_life_end_step_draw=pay_life_end_step_draw,
+        activated_pay_life_draw_cost=activated_pay_life_draw_cost,
+        activated_pay_life_draw_count=activated_pay_life_draw_count,
+        activated_pay_life_draw_mana=activated_pay_life_draw_mana,
+        has_lifelink=has_lifelink,
+        extra_beginning_phase=extra_beginning_phase,
         surveil_on_noncreature_cast=surveil_on_noncreature_cast,
         grants_turn_gy_play=grants_turn_gy_play,
         casts_from_opp_gy=casts_from_opp_gy,
@@ -3414,6 +3591,24 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         ast_counter_additive=ast_counter_additive,
         ast_etb_multiplier=ast_etb_multiplier,
         ast_dies_multiplier=ast_dies_multiplier,
+        ast_extra_upkeep=ast_extra_upkeep,
+        ast_extra_combat=ast_extra_combat,
+        ast_activated_extra_combat_cost=ast_activated_extra_combat_cost,
+        ast_draw_multiplier=ast_draw_multiplier,
+        ast_damage_multiplier=ast_damage_multiplier,
+        ast_cast_trigger_multiplier=ast_cast_trigger_multiplier,
+        ast_artifact_etb_ping=ast_artifact_etb_ping,
+        ast_spell_cast_ping=ast_spell_cast_ping,
+        ast_spell_cast_ping_noncreature=ast_spell_cast_ping_noncreature,
+        ast_topdeck_scope=ast_topdeck_scope,
+        ast_pillowfort=ast_pillowfort,
+        ast_repeatable_edict=ast_repeatable_edict,
+        ast_board_protection=ast_board_protection,
+        ast_opp_max_hand_reduction=ast_opp_max_hand_reduction,
+        ast_opp_discard_each=ast_opp_discard_each,
+        ast_opp_discard_target=ast_opp_discard_target,
+        ast_opp_discard_trigger=ast_opp_discard_trigger,
+        ast_opp_extra_draw_lock=ast_opp_extra_draw_lock,
         ast_clause_count=len(oracle_ast.clauses),
         ast_unparsed_clauses=oracle_ast.unparsed,
     )

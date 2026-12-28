@@ -189,3 +189,142 @@ def test_auto_counter_per_turn_not_implied_self_protection() -> None:
     assert boss.auto_counter_per_turn is True
     assert boss.has_intrinsic_self_protection is False
 
+def test_activated_pay_life_draw_and_lifelink() -> None:
+    """Pay-N-life draw-N creatures should tag and draw substantially more cards in simulation."""
+    draw_boss = profile_card(
+        _card(
+            "Synthetic Life Draw Demon",
+            mana_cost="{4}{B}{B}{B}{B}",
+            cmc=8.0,
+            type_line="Legendary Creature — Demon",
+            oracle_text="Flying, lifelink\nPay 7 life: Draw seven cards.",
+            power="7",
+            color_identity=["B"],
+        )
+    )
+    assert draw_boss.activated_pay_life_draw_cost == 7
+    assert draw_boss.activated_pay_life_draw_count == 7
+    assert draw_boss.has_lifelink is True
+
+    vanilla_boss = profile_card(
+        _card(
+            "Synthetic Vanilla Flyer",
+            mana_cost="{6}{B}{B}",
+            cmc=8.0,
+            type_line="Creature — Demon",
+            oracle_text="Flying",
+            power="7",
+            color_identity=["B"],
+        )
+    )
+    cmdr = profile_card(
+        _card(
+            "Synthetic Reanimate Cmdr",
+            mana_cost="{1}{B}",
+            cmc=2.0,
+            type_line="Legendary Creature — Wizard",
+            oracle_text="",
+            power="2",
+            color_identity=["B"],
+        ),
+        is_commander=True,
+    )
+    swamp = profile_card(_card("Swamp", type_line="Basic Land — Swamp", produced_mana=["B"]))
+    cheat = profile_card(
+        _card(
+            "Synthetic Reanimate Spell",
+            mana_cost="{B}",
+            cmc=1.0,
+            type_line="Sorcery",
+            oracle_text="Return target creature card from your graveyard to the battlefield. You lose life equal to its mana value.",
+            color_identity=["B"],
+        )
+    )
+    entomb = profile_card(
+        _card(
+            "Synthetic Entomb",
+            mana_cost="{B}",
+            cmc=1.0,
+            type_line="Instant",
+            oracle_text="Search your library for a card, put that card into your graveyard, then shuffle.",
+            color_identity=["B"],
+        )
+    )
+    mb_d = [swamp for _ in range(40)] + [entomb for _ in range(25)] + [cheat for _ in range(25)] + [draw_boss for _ in range(9)]
+    mb_v = [swamp for _ in range(40)] + [entomb for _ in range(25)] + [cheat for _ in range(25)] + [vanilla_boss for _ in range(9)]
+    rep_d = simulate_deck(cmdr, mb_d, runs=200, turns=6, seed=42, bracket=4)
+    rep_v = simulate_deck(cmdr, mb_v, runs=200, turns=6, seed=42, bracket=4)
+    assert rep_d.mean_cards_seen_by_t6 > rep_v.mean_cards_seen_by_t6 + 3.0
+
+
+def test_extra_beginning_phase_untap_and_draw() -> None:
+    """Extra beginning phase creatures should tag and draw more cards with untapped reactive mana."""
+    sphinx = profile_card(
+        _card(
+            "Synthetic Second Phase Sphinx",
+            mana_cost="{6}{U}{U}",
+            cmc=8.0,
+            type_line="Creature — Sphinx",
+            oracle_text=(
+                "Flying\nAt the beginning of each of your postcombat main phases, "
+                "there is an additional beginning phase after this phase."
+            ),
+            power="6",
+            color_identity=["U"],
+        )
+    )
+    assert sphinx.extra_beginning_phase is True
+
+    vanilla = profile_card(
+        _card(
+            "Synthetic Vanilla Sphinx",
+            mana_cost="{6}{U}{U}",
+            cmc=8.0,
+            type_line="Creature — Sphinx",
+            oracle_text="Flying",
+            power="6",
+            color_identity=["U"],
+        )
+    )
+    cmdr = profile_card(
+        _card(
+            "Synthetic Poly Cmdr",
+            mana_cost="{2}{U}",
+            cmc=3.0,
+            type_line="Legendary Creature — Wizard",
+            oracle_text="",
+            power="2",
+            color_identity=["U"],
+        ),
+        is_commander=True,
+    )
+    island = profile_card(_card("Island", type_line="Basic Land — Island", produced_mana=["U"]))
+    token_m = profile_card(
+        _card(
+            "Synthetic Token Spell",
+            mana_cost="{1}{U}",
+            cmc=2.0,
+            type_line="Sorcery",
+            oracle_text="Create two 1/1 blue Illusion creature tokens.",
+            color_identity=["U"],
+        )
+    )
+    poly = profile_card(
+        _card(
+            "Synthetic Polymorph",
+            mana_cost="{2}{U}",
+            cmc=3.0,
+            type_line="Sorcery",
+            oracle_text=(
+                "Destroy target creature. Its controller reveals cards from the top of their library "
+                "until they reveal a creature card, then puts that card onto the battlefield."
+            ),
+            color_identity=["U"],
+        )
+    )
+    mb_s = [island for _ in range(42)] + [token_m for _ in range(25)] + [poly for _ in range(25)] + [sphinx for _ in range(7)]
+    mb_v = [island for _ in range(42)] + [token_m for _ in range(25)] + [poly for _ in range(25)] + [vanilla for _ in range(7)]
+    rep_s = simulate_deck(cmdr, mb_s, runs=200, turns=6, seed=42, bracket=4)
+    rep_v = simulate_deck(cmdr, mb_v, runs=200, turns=6, seed=42, bracket=4)
+    assert rep_s.mean_cards_seen_by_t6 > rep_v.mean_cards_seen_by_t6
+
