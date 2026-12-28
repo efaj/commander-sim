@@ -419,3 +419,190 @@ def test_hand_lock_stax_suppresses_opponent_interaction_after_discard_cycle() ->
     rep_van = simulate_deck(cmdr, mb_van, runs=300, turns=7, seed=42, bracket=5)
     assert rep_hl.pct_survived_by_t6 >= rep_van.pct_survived_by_t6
     assert rep_hl.pct_win_before_loss_by_t6 >= rep_van.pct_win_before_loss_by_t6
+
+
+def test_even_mv_lock_free_spells_and_mana_drain_ast() -> None:
+    """Verify exact printed-MV rules for even-MV locks, free spells, Channel lands, and AST Mana Drain."""
+    from commander_sim.ability_ast import parse_oracle_clauses
+
+    even_lock = profile_card(
+        _card(
+            "Synthetic Even Lock Boss",
+            mana_cost="{9}",
+            cmc=9.0,
+            type_line="Creature — Leviathan",
+            oracle_text=(
+                "Your opponents can't cast spells with even mana values.\n"
+                "Your opponents can't block with creatures with even mana values."
+            ),
+            power="11",
+        )
+    )
+    assert even_lock.blocks_even_mv_spells is True
+    assert even_lock.has_intrinsic_self_protection is False
+    assert even_lock.halves_opp_blockers is True
+
+    prot_angel = profile_card(
+        _card(
+            "Synthetic Chosen Protection Angel",
+            mana_cost="{4}{W}{W}{W}",
+            cmc=7.0,
+            type_line="Creature — Angel",
+            oracle_text=(
+                "Flying\nAs this creature enters, choose a card type.\n"
+                "You and creatures you control have protection from the chosen card type."
+            ),
+            power="7",
+            color_identity=["W"],
+        )
+    )
+    assert prot_angel.blocks_even_mv_spells is False
+    assert prot_angel.has_chosen_type_protection is True
+    assert prot_angel.grants_team_unblockable is True
+
+    cmdr_free_odd = profile_card(
+        _card(
+            "Synthetic Odd Free Counter",
+            mana_cost="{2}{U}",
+            cmc=3.0,
+            type_line="Instant",
+            oracle_text=(
+                "If you control a commander, you may cast this spell without paying its mana cost.\n"
+                "Counter target noncreature spell."
+            ),
+            color_identity=["U"],
+        )
+    )
+    assert cmdr_free_odd.free_with_commander is True
+    assert int(cmdr_free_odd.cmc) % 2 == 1
+
+    pitch_odd = profile_card(
+        _card(
+            "Synthetic Odd Pitch Counter",
+            mana_cost="{3}{U}{U}",
+            cmc=5.0,
+            type_line="Instant",
+            oracle_text=(
+                "You may pay 1 life and exile a blue card from your hand rather than pay this spell's mana cost.\n"
+                "Counter target spell."
+            ),
+            color_identity=["U"],
+        )
+    )
+    assert pitch_odd.free_pitch_requires_card is True
+    assert pitch_odd.free_pitch_off_turn_only is False
+
+    phyr_odd = profile_card(
+        _card(
+            "Synthetic Odd Phyrexian Counter",
+            mana_cost="{U/P}",
+            cmc=1.0,
+            type_line="Instant",
+            oracle_text="Counter target spell with mana value 1.",
+            color_identity=["U"],
+        )
+    )
+    assert phyr_odd.phyrexian_free_life_cost == 2
+    assert phyr_odd.counter_max_target_cmc == 1
+
+    trap_even = profile_card(
+        _card(
+            "Synthetic Even Trap Counter",
+            mana_cost="{2}{U}{U}",
+            cmc=4.0,
+            type_line="Instant — Trap",
+            oracle_text=(
+                "If an opponent cast three or more spells this turn, you may pay {0} rather than pay this spell's mana cost.\n"
+                "Exile any number of target spells."
+            ),
+            color_identity=["U"],
+        )
+    )
+    assert trap_even.free_trap_zero_cost is True
+    assert int(trap_even.cmc) % 2 == 0
+
+    ch_land = profile_card(
+        _card(
+            "Synthetic Channel Land",
+            type_line="Legendary Land",
+            oracle_text=(
+                "{T}: Add {U}.\n"
+                "Channel — {3}{U}, Discard this card: Return target artifact, creature, enchantment, or planeswalker "
+                "to its owner's hand. This ability costs {1} less to activate for each legendary creature you control."
+            ),
+            produced_mana=["U"],
+        )
+    )
+    assert ch_land.channel_bounce_creature_cost == 4
+
+    drain_sp = profile_card(
+        _card(
+            "Synthetic Drain Counter",
+            mana_cost="{U}{U}",
+            cmc=2.0,
+            type_line="Instant",
+            oracle_text=(
+                "Counter target spell. At the beginning of your next main phase, "
+                "add an amount of {C} equal to that spell's mana value."
+            ),
+            color_identity=["U"],
+        )
+    )
+    assert drain_sp.ast_counter_next_main_mana_mode == "colorless"
+    ast = parse_oracle_clauses(
+        "Counter target spell. At the beginning of your next main phase, add an amount of {C} equal to that spell's mana value."
+    )
+    assert any(cl.trigger == "next_main_phase" and cl.quantity.per == "countered_spell_mv" for cl in ast.clauses)
+
+
+def test_chosen_type_protection_combat_immunity_and_boss_tuck_recovery() -> None:
+    """Verify Serra-style creature protection, instant exile, theft tags, and Brainstorm tucking."""
+    exile_sp = profile_card(
+        _card(
+            "Synthetic Exile Removal",
+            mana_cost="{W}",
+            cmc=1.0,
+            type_line="Instant",
+            oracle_text="Exile target creature. Its controller gains life equal to its power.",
+            color_identity=["W"],
+        )
+    )
+    assert exile_sp.is_exile_removal is True
+
+    theft_drake = profile_card(
+        _card(
+            "Synthetic Theft Drake",
+            mana_cost="{1}{U}",
+            cmc=2.0,
+            type_line="Creature — Drake",
+            oracle_text="Flying\nWhen this creature enters, exchange control of this creature and up to one target creature an opponent controls.",
+            power="3",
+            color_identity=["U"],
+        )
+    )
+    assert theft_drake.is_creature_theft_etb is True
+
+    brainstorm = profile_card(
+        _card(
+            "Synthetic Topdeck Cantrip",
+            mana_cost="{U}",
+            cmc=1.0,
+            type_line="Instant",
+            oracle_text="Draw three cards, then put two cards from your hand on top of your library in any order.",
+            color_identity=["U"],
+        )
+    )
+    assert brainstorm.tucks_from_hand_to_top == 2
+
+    wheel = profile_card(
+        _card(
+            "Synthetic Wheel",
+            mana_cost="{2}{U}",
+            cmc=3.0,
+            type_line="Sorcery",
+            oracle_text="Each player discards their hand, then draws cards equal to the greatest number of cards a player discarded this way.",
+            color_identity=["U"],
+        )
+    )
+    assert wheel.is_wheel_draw is True
+

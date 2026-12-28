@@ -472,6 +472,39 @@ class CardProfile(BaseModel):
     ast_clause_count: int = 0
     ast_unparsed_clauses: list[str] = Field(default_factory=list)
 
+    # First-principles lethal / combat penetration / combo conversion tags
+    has_haste: bool = False
+    has_trample: bool = False
+    tokens_have_haste: bool = False
+    grants_team_haste_until_eot: bool = False
+    is_x_team_overrun: bool = False
+    has_extort: bool = False
+    opponents_creatures_enter_tapped: bool = False
+    is_storm_lifegain_reservoir: bool = False
+    bounces_perm_on_spell_cast: bool = False
+    returns_inst_sorc_from_gy: bool = False
+    returns_inst_sorc_from_gy_extra_cost: int = 0
+    colored_mana_self_damage: int = 0
+    grants_team_unblockable: bool = False
+    halves_opp_blockers: bool = False
+    has_mandatory_end_step_draw: bool = False
+    x_damage_each_opp_mult: int = 0
+    x_cost_multiplier: int = 1
+    ast_counter_next_main_mana_mode: Literal["none", "colorless", "any"] = "none"
+    ast_counter_treasures_per_mv: bool = False
+    ast_counter_tokens_per_mv: bool = False
+    counter_max_target_cmc: int = 99
+    counter_soft_tax: int = 0
+    opp_draw_ping_damage: int = 0
+    cant_be_countered: bool = False
+    is_storm_opp_mill: bool = False
+    is_perm_etb_opp_mill: bool = False
+    is_tap_opp_mill_artifact: bool = False
+    sac_return_gy_card_cost: int = 0
+    is_x_target_draw_shuffle: bool = False
+    steals_opp_library_card: bool = False
+    casts_opp_graveyards: bool = False
+
     # Cost reductions & alternative casts
     has_convoke: bool = False
     has_affinity_artifacts: bool = False
@@ -3289,6 +3322,162 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         ast_opp_max_hand_reduction >= 5
         or (ast_opp_discard_each >= 7 and ast_opp_discard_trigger == "end_step")
     )
+
+    # First-principles lethal / combat penetration / combo conversion tags
+    has_haste = (not is_land and not is_instant_or_sorcery) and (
+        "haste" in keywords
+        or bool(re.search(r"(?:^|[\n,])\s*haste\b", no_reminder_oracle))
+    )
+    has_trample = (not is_land and not is_instant_or_sorcery) and (
+        "trample" in keywords
+        or bool(re.search(r"(?:^|[\n,])\s*trample\b", no_reminder_oracle))
+    )
+    tokens_have_haste = (not is_land) and (
+        "token with haste" in no_reminder_oracle
+        or "tokens with haste" in no_reminder_oracle
+        or (creates_tokens_on_cast > 0 and "gain haste until end of turn" in no_reminder_oracle)
+    )
+    grants_team_haste_until_eot = (not is_land) and bool(
+        re.search(
+            r"(?:creatures|humans|[a-z]+s) you control (?:get [^\n.]* and )?gain haste until end of turn",
+            no_reminder_oracle,
+        )
+    )
+    has_x_mana = "{X}" in (mana_cost or "").upper()
+    is_x_team_overrun = (
+        has_x_mana and "creatures you control get +x/+x" in no_reminder_oracle
+    )
+    if is_x_team_overrun:
+        is_wincon = True
+    has_extort = is_perm and (
+        "extort" in keywords or bool(re.search(r"\bextort\b", oracle_low))
+    )
+    opponents_creatures_enter_tapped = is_perm and (
+        "creatures your opponents control enter tapped" in no_reminder_oracle
+        or "artifacts and creatures your opponents control enter tapped" in no_reminder_oracle
+    )
+    is_storm_lifegain_reservoir = is_perm and (
+        "whenever you cast a spell, you gain 1 life for each spell you've cast this turn"
+        in no_reminder_oracle
+        and "pay 50 life" in no_reminder_oracle
+    )
+    bounces_perm_on_spell_cast = is_perm and (
+        "whenever you cast a spell" in no_reminder_oracle
+        and "return target" in no_reminder_oracle
+        and "permanent" in no_reminder_oracle
+        and "to its owner's hand" in no_reminder_oracle
+    )
+    returns_inst_sorc_from_gy = False
+    returns_inst_sorc_from_gy_extra_cost = 0
+    if is_perm and "return target instant or sorcery" in no_reminder_oracle and "from your graveyard to your hand" in no_reminder_oracle:
+        returns_inst_sorc_from_gy = True
+        m_lvl = re.search(r"((?:\{[^}]+\})+):\s*level\s*2", no_reminder_oracle)
+        if m_lvl:
+            lvl_cost = 0
+            for sym in re.findall(r"\{([^}]+)\}", m_lvl.group(1)):
+                lvl_cost += int(sym) if sym.isdigit() else 1
+            returns_inst_sorc_from_gy_extra_cost = lvl_cost
+    colored_mana_self_damage = 0
+    if ("Artifact" in card_types) and not is_land:
+        if re.search(
+            r"add \{[wubrg]\}.*?(?:deals \d+ damage to you|you lose \d+ life)|"
+            r"pay \d+ life[^:]*:\s*add one mana of any color",
+            no_reminder_oracle,
+        ):
+            colored_mana_self_damage = 1
+    grants_team_unblockable = is_perm and (
+        "creatures you control can't be blocked" in no_reminder_oracle
+        or "creatures you control have protection from the chosen card type" in no_reminder_oracle
+    )
+    halves_opp_blockers = is_perm and (
+        "your opponents can't block with creatures with even mana values" in no_reminder_oracle
+    )
+    has_mandatory_end_step_draw = (
+        end_step_draw > 0 and "you may" not in no_reminder_oracle
+    )
+    x_cost_multiplier = max(1, (mana_cost or "").upper().count("{X}"))
+    x_damage_each_opp_mult = 0
+    if has_x_mana:
+        if "five times x damage to each of up to x targets" in no_reminder_oracle:
+            x_damage_each_opp_mult = 5
+        elif "repeat the following process x times. each opponent loses 3 life" in no_reminder_oracle:
+            x_damage_each_opp_mult = 3
+        elif "each opponent loses twice x life" in no_reminder_oracle:
+            x_damage_each_opp_mult = 2
+        elif (
+            "each opponent loses x life" in no_reminder_oracle
+            or "deals x damage to each opponent" in no_reminder_oracle
+            or "deals x damage to each of" in no_reminder_oracle
+        ):
+            x_damage_each_opp_mult = 1
+
+    ast_counter_next_main_mana_mode: Literal["none", "colorless", "any"] = "none"
+    ast_counter_treasures_per_mv = False
+    ast_counter_tokens_per_mv = False
+    for cl in oracle_ast.clauses:
+        if cl.trigger == "next_main_phase" and cl.effect == "mana_or_treasure" and cl.quantity.per == "countered_spell_mv":
+            ast_counter_next_main_mana_mode = "any" if cl.scope == "any_color_mana" else "colorless"
+        elif cl.effect == "mana_or_treasure" and cl.scope == "treasure" and cl.quantity.per == "countered_spell_mv":
+            ast_counter_treasures_per_mv = True
+        elif cl.effect == "create_tokens" and cl.quantity.per == "countered_spell_mv":
+            ast_counter_tokens_per_mv = True
+
+    counter_max_target_cmc = 99
+    if is_interaction and interaction_kind in ("any_counter", "noncreature_counter"):
+        if "mana value 1" in no_reminder_oracle and "or less" not in no_reminder_oracle:
+            counter_max_target_cmc = 1
+        elif "mana value 2 or less" in no_reminder_oracle:
+            counter_max_target_cmc = 2
+        elif "mana value 3 or less" in no_reminder_oracle:
+            counter_max_target_cmc = 3
+
+    counter_soft_tax = 0
+    if is_interaction and interaction_kind in ("any_counter", "noncreature_counter"):
+        m_tax = re.search(r"unless its controller pays \{(\d+)\}", no_reminder_oracle)
+        if m_tax:
+            counter_soft_tax = int(m_tax.group(1))
+        elif "flusterstorm" in no_reminder_oracle or "unless its controller pays {1}" in no_reminder_oracle:
+            counter_soft_tax = 1
+
+    opp_draw_ping_damage = 0
+    if is_perm and "whenever an opponent draws a card" in no_reminder_oracle:
+        m_dp = re.search(r"(?:deals (\d+) damage|loses (\d+) life)", no_reminder_oracle)
+        if m_dp:
+            opp_draw_ping_damage = int(m_dp.group(1) or m_dp.group(2))
+
+    cant_be_countered = "this spell can't be countered" in no_reminder_oracle
+    is_storm_opp_mill = (
+        ("storm" in keywords or bool(re.search(r"(?:^|\n)storm\b", no_reminder_oracle)))
+        and ("target player mills" in no_reminder_oracle or "each opponent mills" in no_reminder_oracle)
+    )
+    is_perm_etb_opp_mill = (
+        is_perm
+        and "whenever another permanent" in no_reminder_oracle
+        and "enters" in no_reminder_oracle
+        and "each opponent mills" in no_reminder_oracle
+    )
+    is_tap_opp_mill_artifact = (
+        ("Artifact" in card_types)
+        and not is_land
+        and "{t}: target player mills" in no_reminder_oracle
+    )
+    sac_return_gy_card_cost = 0
+    if ("Artifact" in card_types) and not is_land and "return target card from your graveyard to your hand" in no_reminder_oracle:
+        m_sr = re.search(r"\{(\d+)\}[^:\n]*sacrifice[^:\n]*:\s*return target card from your graveyard to your hand", no_reminder_oracle)
+        if m_sr:
+            sac_return_gy_card_cost = int(m_sr.group(1))
+    is_x_target_draw_shuffle = (
+        has_x_mana
+        and "target player draws x cards" in no_reminder_oracle
+        and "shuffle" in no_reminder_oracle
+    )
+    steals_opp_library_card = (
+        "search target opponent's library for a card and exile it face down" in no_reminder_oracle
+    )
+    casts_opp_graveyards = (
+        "exile all opponents' graveyards" in no_reminder_oracle
+        and "cast spells from among those cards" in no_reminder_oracle
+    )
     if is_perm and cost_reducer_amount == 0 and not token_spell_cost_reduction:
         cr_clauses = [cl for cl in oracle_ast.clauses if cl.effect == "cost_reduction"]
         if cr_clauses:
@@ -3708,4 +3897,35 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         ast_opp_extra_draw_lock=ast_opp_extra_draw_lock,
         ast_clause_count=len(oracle_ast.clauses),
         ast_unparsed_clauses=oracle_ast.unparsed,
+        has_haste=has_haste,
+        has_trample=has_trample,
+        tokens_have_haste=tokens_have_haste,
+        grants_team_haste_until_eot=grants_team_haste_until_eot,
+        is_x_team_overrun=is_x_team_overrun,
+        has_extort=has_extort,
+        opponents_creatures_enter_tapped=opponents_creatures_enter_tapped,
+        is_storm_lifegain_reservoir=is_storm_lifegain_reservoir,
+        bounces_perm_on_spell_cast=bounces_perm_on_spell_cast,
+        returns_inst_sorc_from_gy=returns_inst_sorc_from_gy,
+        returns_inst_sorc_from_gy_extra_cost=returns_inst_sorc_from_gy_extra_cost,
+        colored_mana_self_damage=colored_mana_self_damage,
+        grants_team_unblockable=grants_team_unblockable,
+        halves_opp_blockers=halves_opp_blockers,
+        has_mandatory_end_step_draw=has_mandatory_end_step_draw,
+        x_damage_each_opp_mult=x_damage_each_opp_mult,
+        x_cost_multiplier=x_cost_multiplier,
+        ast_counter_next_main_mana_mode=ast_counter_next_main_mana_mode,
+        ast_counter_treasures_per_mv=ast_counter_treasures_per_mv,
+        ast_counter_tokens_per_mv=ast_counter_tokens_per_mv,
+        counter_max_target_cmc=counter_max_target_cmc,
+        counter_soft_tax=counter_soft_tax,
+        opp_draw_ping_damage=opp_draw_ping_damage,
+        cant_be_countered=cant_be_countered,
+        is_storm_opp_mill=is_storm_opp_mill,
+        is_perm_etb_opp_mill=is_perm_etb_opp_mill,
+        is_tap_opp_mill_artifact=is_tap_opp_mill_artifact,
+        sac_return_gy_card_cost=sac_return_gy_card_cost,
+        is_x_target_draw_shuffle=is_x_target_draw_shuffle,
+        steals_opp_library_card=steals_opp_library_card,
+        casts_opp_graveyards=casts_opp_graveyards,
     )
