@@ -207,6 +207,11 @@ class CardProfile(BaseModel):
     rock_mv: int = 99
     mox_pitch_type: Literal["none", "nonland", "land"] = "none"
     mox_metalcraft: bool = False
+    mox_requires_legendary: bool = False
+    off_turn_spell_tax: int = 0
+    activated_wishclaw_tutor: bool = False
+    discards_random_on_cast: bool = False
+    has_bargain_free_cast_4: bool = False
     is_spirit_guide: bool = False
     ritual_requires_creature_sac: bool = False
     ritual_scales_sac_cmc: bool = False
@@ -933,6 +938,24 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
     rock_mv = 99
     mox_pitch_type: Literal["none", "nonland", "land"] = "none"
     mox_metalcraft = False
+    mox_requires_legendary = False
+    off_turn_tax_m = re.search(
+        r"each spell costs \{(\d+)\} more to cast except during its controller's turn",
+        oracle_low,
+    )
+    off_turn_spell_tax = int(off_turn_tax_m.group(1)) if (not is_instant_or_sorcery and not is_land and off_turn_tax_m) else 0
+    activated_wishclaw_tutor = (
+        not is_instant_or_sorcery
+        and not is_land
+        and "an opponent gains control of this artifact" in oracle_low
+        and "search your library for a card" in oracle_low
+    )
+    discards_random_on_cast = is_instant_or_sorcery and "discard a card at random" in oracle_low
+    has_bargain_free_cast_4 = (
+        is_instant_or_sorcery
+        and "bargain" in oracle_low
+        and "mana value is 4 or less" in oracle_low
+    )
     if "Artifact" in front_type and not is_creature:
         if "doesn't untap during your untap step" in oracle_low and "{t}: add" in oracle_low:
             add_m = re.search(r"\{t\}:\s*add([^\n.]*)", oracle_low)
@@ -959,6 +982,8 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
                 mox_pitch_type = "land"
             elif cmc == 0 and ("three or more artifacts" in oracle_low or "metalcraft" in oracle_low):
                 mox_metalcraft = True
+            elif cmc == 0 and "among legendary creatures and planeswalkers you control" in oracle_low:
+                mox_requires_legendary = True
             signet_m = re.search(r"\{(\d+)\}\s*,\s*\{t\}:\s*add([^\n.]*)", oracle_low)
             if signet_m:
                 act_cost = int(signet_m.group(1))
@@ -3598,6 +3623,11 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         rock_mv=rock_mv,
         mox_pitch_type=mox_pitch_type,
         mox_metalcraft=mox_metalcraft,
+        mox_requires_legendary=mox_requires_legendary,
+        off_turn_spell_tax=off_turn_spell_tax,
+        activated_wishclaw_tutor=activated_wishclaw_tutor,
+        discards_random_on_cast=discards_random_on_cast,
+        has_bargain_free_cast_4=has_bargain_free_cast_4,
         is_spirit_guide=is_spirit_guide,
         ritual_requires_creature_sac=ritual_requires_creature_sac,
         ritual_scales_sac_cmc=ritual_scales_sac_cmc,

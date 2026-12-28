@@ -1905,6 +1905,11 @@ def simulate_deck(
                 if matched_any:
                     tapped_dwarf_ids_this_turn.add(cid)
 
+        def _has_legendary_creature_or_pw() -> bool:
+            return any(cmdr_on_board) or any(
+                b.is_legendary and (b.is_creature or b.is_planeswalker) for b in battlefield
+            )
+
         def _artifact_count() -> int:
             return (
                 sum(1 for p in battlefield if "Artifact" in p.card_types)
@@ -2417,7 +2422,11 @@ def simulate_deck(
                         sources[col] += 1
             for perm in battlefield:
                 if (
-                    (perm.rock_net_mana > 0 and (not perm.mox_metalcraft or _artifact_count() >= 3))
+                    (
+                        perm.rock_net_mana > 0
+                        and (not perm.mox_metalcraft or _artifact_count() >= 3)
+                        and (not perm.mox_requires_legendary or _has_legendary_creature_or_pw())
+                    )
                     or perm.is_land_aura
                     or (perm.tap_creature_for_mana and has_any_body)
                     or (perm.tap_two_artifacts_for_mana and (food_clue_tokens + clue_tokens) >= 2)
@@ -2486,7 +2495,11 @@ def simulate_deck(
             swarm_taps = _creature_tap_mana_count()
             extra += swarm_taps * (1 + nl_bonus)
             for rock in battlefield:
-                if rock.rock_net_mana > 0 and (not rock.mox_metalcraft or _artifact_count() >= 3):
+                if (
+                    rock.rock_net_mana > 0
+                    and (not rock.mox_metalcraft or _artifact_count() >= 3)
+                    and (not rock.mox_requires_legendary or _has_legendary_creature_or_pw())
+                ):
                     extra += rock.rock_net_mana + nl_bonus
             tap_enablers = sum(1 for p in battlefield if p.tap_creature_for_mana and not p.is_land)
             if tap_enablers > 0 and swarm_taps == 0:
@@ -3988,7 +4001,12 @@ def simulate_deck(
                     summoning_sick.add(id(placed))
                 elif placed.rock_burst_mana > 0 and zone_source != "cascade":
                     mana_left += placed.rock_burst_mana + _nonland_mana_bonus_total()
-                elif placed.rock_net_mana > 0 and (not placed.mox_metalcraft or _artifact_count() >= 3) and zone_source != "cascade":
+                elif (
+                    placed.rock_net_mana > 0
+                    and (not placed.mox_metalcraft or _artifact_count() >= 3)
+                    and (not placed.mox_requires_legendary or _has_legendary_creature_or_pw())
+                    and zone_source != "cascade"
+                ):
                     mana_left += placed.rock_net_mana + _nonland_mana_bonus_total()
                 elif placed.is_land_aura and lands_in_play and zone_source != "cascade":
                     mana_left += 1
@@ -5255,7 +5273,8 @@ def simulate_deck(
                     if cand.rock_burst_mana > 0:
                         refund = cand.rock_burst_mana
                     elif cand.rock_net_mana > 0 and (
-                        not cand.mox_metalcraft or _artifact_count() + 1 >= 3
+                        (not cand.mox_metalcraft or _artifact_count() + 1 >= 3)
+                        and (not cand.mox_requires_legendary or _has_legendary_creature_or_pw())
                     ):
                         refund = cand.rock_net_mana
                     elif cand.is_land_aura and lands_in_play:

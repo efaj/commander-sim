@@ -100,6 +100,7 @@ class _SeatState:
     alive: bool = True
     self_loss: bool = False
     mana_available: int = 0
+    turn_burst_mana: int = 0
     pending_next_main_colorless: int = 0
     pending_next_main_any: int = 0
     silence_until_turn: int = -1
@@ -133,27 +134,59 @@ def _compile_pod_combos(combos: list[ComboLine]) -> list[_CompiledPodCombo]:
     return out
 
 
+def _seat_artifact_count(seat: _SeatState) -> int:
+    return (
+        sum(1 for p in seat.battlefield if "Artifact" in p.card.card_types)
+        + sum(1 for lp in seat.lands if "Artifact" in lp.card.card_types)
+        + sum(
+            1
+            for i, cm in enumerate(seat.cmdrs)
+            if seat.cmdr_on_board[i] and "Artifact" in cm.card_types
+        )
+        + seat.treasures
+    )
+
+
+def _seat_has_legendary_creature_or_pw(seat: _SeatState) -> bool:
+    return any(seat.cmdr_on_board) or any(
+        p.card.is_legendary and (p.card.is_creature or p.card.is_planeswalker)
+        for p in seat.battlefield
+    )
+
+
+def _rock_active_for_seat(card: CardProfile, art_cnt: int, has_leg: bool) -> bool:
+    if card.mox_metalcraft and art_cnt < 3:
+        return False
+    if card.mox_requires_legendary and not has_leg:
+        return False
+    return True
+
+
 def _seat_color_sources(seat: _SeatState) -> dict[str, int]:
     cols = {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0}
+    art_cnt = _seat_artifact_count(seat)
+    has_leg = _seat_has_legendary_creature_or_pw(seat)
     for lp in seat.lands:
         if not lp.tapped:
             for c in lp.card.produced_mana:
                 if c in cols:
                     cols[c] += 1
     for p in seat.battlefield:
-        if not p.tapped and p.card.rock_net_mana > 0:
+        if not p.tapped and p.card.rock_net_mana > 0 and _rock_active_for_seat(p.card, art_cnt, has_leg):
             for c in p.card.produced_mana:
                 if c in cols:
                     cols[c] += 1
-    if seat.treasures > seat.tapped_treasures or seat.pending_next_main_any > 0:
-        avail_w = (seat.treasures - seat.tapped_treasures) + seat.pending_next_main_any
+    if seat.treasures > seat.tapped_treasures or seat.pending_next_main_any > 0 or seat.turn_burst_mana > 0:
+        avail_w = (seat.treasures - seat.tapped_treasures) + seat.pending_next_main_any + seat.turn_burst_mana
         for c in cols:
             cols[c] += avail_w
     return cols
 
 
 def _seat_untapped_mana(seat: _SeatState, *, include_treasures: bool = True) -> int:
-    total = seat.pending_next_main_colorless + seat.pending_next_main_any
+    total = seat.turn_burst_mana + seat.pending_next_main_colorless + seat.pending_next_main_any
+    art_cnt = _seat_artifact_count(seat)
+    has_leg = _seat_has_legendary_creature_or_pw(seat)
     for lp in seat.lands:
         if not lp.tapped:
             total += max(1, lp.card.land_mana_amount)
@@ -161,7 +194,7 @@ def _seat_untapped_mana(seat: _SeatState, *, include_treasures: bool = True) -> 
         if not p.tapped:
             if p.card.rock_burst_mana > 0:
                 total += p.card.rock_burst_mana
-            elif p.card.rock_net_mana > 0:
+            elif p.card.rock_net_mana > 0 and _rock_active_for_seat(p.card, art_cnt, has_leg):
                 total += p.card.rock_net_mana
             elif p.card.is_dork and p.entered_turn < 999:
                 total += max(1, p.card.dork_mana)
@@ -174,7 +207,11 @@ def _spend_seat_mana(seat: _SeatState, amount: int) -> None:
     if amount <= 0:
         return
     rem = amount
-    if seat.pending_next_main_colorless > 0:
+    if seat.turn_burst_mana > 0:
+        u = min(rem, seat.turn_burst_mana)
+        seat.turn_burst_mana -= u
+        rem -= u
+    if rem > 0 and seat.pending_next_main_colorless > 0:
         u = min(rem, seat.pending_next_main_colorless)
         seat.pending_next_main_colorless -= u
         rem -= u
@@ -182,10 +219,17 @@ def _spend_seat_mana(seat: _SeatState, amount: int) -> None:
         u = min(rem, seat.pending_next_main_any)
         seat.pending_next_main_any -= u
         rem -= u
+    art_cnt = _seat_artifact_count(seat)
+    has_leg = _seat_has_legendary_creature_or_pw(seat)
     for p in seat.battlefield:
         if rem <= 0:
             break
-        if not p.tapped and p.card.rock_net_mana > 0 and p.card.rock_burst_mana == 0:
+        if (
+            not p.tapped
+            and p.card.rock_net_mana > 0
+            and p.card.rock_burst_mana == 0
+            and _rock_active_for_seat(p.card, art_cnt, has_leg)
+        ):
             p.tapped = True
             rem -= p.card.rock_net_mana
     for lp in seat.lands:
@@ -302,10 +346,23 @@ def _resolve_stack_priority(
     """Return True if spell resolves, False if countered by an opposing seat's real hand."""
     if caster.silence_until_turn == turn:
         return True
-    if any(p.card.grants_protection_or_silence and not p.card.is_instant_or_sorcery for p in caster.battlefield):
+    if any(
+        p.card.grants_protection_or_silence
+        and not p.card.is_instant_or_sorcery
+        and p.card.off_turn_spell_tax == 0
+        for p in caster.battlefield
+    ):
         return True
     if spell.cant_be_countered:
         return True
+
+    off_turn_tax = sum(
+        p.card.off_turn_spell_tax
+        for s in seats
+        if s.alive
+        for p in s.battlefield
+        if p.card.off_turn_spell_tax > 0
+    )
 
     def _find_best_counter(seat: _SeatState, target_c: CardProfile, is_own_turn: bool) -> tuple[CardProfile, int, bool, bool, int] | None:
         if _has_opposing_even_lock(seats, seat.idx):
@@ -314,7 +371,8 @@ def _resolve_stack_priority(
             blocked_even = False
         avail = _seat_untapped_mana(seat)
         cols = _seat_color_sources(seat)
-        cands: list[tuple[int, int, CardProfile, int, bool]] = []
+        extra_tax = 0 if is_own_turn else off_turn_tax
+        cands: list[tuple[int, int, CardProfile, int, bool, bool, int]] = []
         for hc in seat.hand:
             if blocked_even and int(hc.cmc) % 2 == 0:
                 continue
@@ -346,6 +404,7 @@ def _resolve_stack_priority(
                 cost = 0
                 use_free = True
                 needs_pitch = True
+            cost += extra_tax
             if cost <= avail and (use_free or _can_pay_card_colors(hc, cols)):
                 prio = 0 if (hc.ast_counter_next_main_mana_mode != "none" and not use_free) else (1 if use_free else 2)
                 cands.append((prio, cost, hc, cost, use_free, needs_pitch, life_cost))
@@ -466,13 +525,20 @@ def _try_instant_disrupt_new_boss(
                     owner.hand.append(boss_perm.card)
                     owner.bosses_disrupted += 1
                     return True
-        # 2. Instant-speed spot removal / bounce (respects Void Winnower printed MV)
+        # 2. Instant-speed spot removal / bounce (respects Void Winnower printed MV & off-turn spell tax)
+        off_turn_tax = sum(
+            p.card.off_turn_spell_tax
+            for s in seats
+            if s.alive
+            for p in s.battlefield
+            if p.card.off_turn_spell_tax > 0
+        )
         for hc in opp.hand:
             if not hc.has_flash_or_instant or hc.interaction_kind != "spot_removal":
                 continue
             if even_lock and int(hc.cmc) % 2 == 0:
                 continue
-            cost = 0 if (hc.free_with_commander and any(on for on in opp.cmdr_on_board)) else int(hc.cmc)
+            cost = (0 if (hc.free_with_commander and any(on for on in opp.cmdr_on_board)) else int(hc.cmc)) + off_turn_tax
             if cost <= avail and (cost == 0 or _can_pay_card_colors(hc, cols)) and boss_perm in owner.battlefield:
                 _spend_seat_mana(opp, cost)
                 opp.hand.remove(hc)
@@ -701,6 +767,67 @@ def _check_combo_win(
     return None
 
 
+def _resolve_pod_tutor(
+    seat: _SeatState,
+    sp: CardProfile,
+    avail: int,
+    rng: random.Random,
+    *,
+    has_bouncer: bool,
+    has_tokens: bool,
+    has_poly: bool,
+) -> CardProfile | None:
+    """Search seat.library for the best target matching sp.tutor_target."""
+    tgt = sp.tutor_target
+    if tgt == "none" or not seat.library:
+        return None
+    lib_list = list(seat.library)
+    cands: list[tuple[int, CardProfile]] = []
+    for i, c in enumerate(lib_list):
+        if tgt == "instant_sorcery" and not c.is_instant_or_sorcery:
+            continue
+        if tgt == "artifact_enchantment" and not (("Artifact" in c.card_types) or ("Enchantment" in c.card_types)):
+            continue
+        if tgt == "artifact" and "Artifact" not in c.card_types:
+            continue
+        if tgt == "enchantment" and "Enchantment" not in c.card_types:
+            continue
+        if tgt == "creature" and not c.is_creature:
+            continue
+        if tgt == "land" and not c.is_land:
+            continue
+        cands.append((i, c))
+    if not cands:
+        return None
+
+    def _score(ic: tuple[int, CardProfile]) -> tuple[int, float]:
+        c = ic[1]
+        if has_bouncer and (c.is_perm_etb_opp_mill or c.is_tap_opp_mill_artifact or c.is_storm_opp_mill or c.has_extort):
+            return (10, -c.cmc)
+        if has_tokens and c.is_polymorph_spell:
+            return (9, -c.cmc)
+        if has_poly and not has_tokens and (c.creates_tokens_on_cast > 0 or c.upkeep_tokens > 0):
+            return (8, -c.cmc)
+        if avail < 4 and (c.rock_net_mana > 0 or c.rock_burst_mana > 0 or c.ritual_net_mana > 0) and c.cmc <= 1:
+            return (7, -c.cmc)
+        if c.draw_engine:
+            return (6, -c.cmc)
+        if c.is_free_interaction:
+            return (5, -c.cmc)
+        return (1, -c.cmc)
+
+    best_i, best_c = max(cands, key=_score)
+    lib_list.pop(best_i)
+    seat.library = deque(lib_list)
+    if best_c.bounces_perm_on_spell_cast:
+        seat.drew_bouncer = True
+    seat.hand.append(best_c)
+    if sp.discards_random_on_cast and seat.hand:
+        disc = seat.hand.pop(rng.randrange(len(seat.hand)))
+        seat.graveyard.append(disc)
+    return best_c
+
+
 def simulate_pod(
     decks: list[PodDeckInput],
     *,
@@ -867,6 +994,26 @@ def simulate_pod(
                     cw = _check_combo_win(seat, seats, rng, even_lock=even_lock)
                     if cw is not None:
                         win_k, primary_sp = cw
+                        if seat.silence_until_turn != turn:
+                            sil_c = next(
+                                (
+                                    c for c in seat.hand
+                                    if c.grants_protection_or_silence
+                                    and c.is_instant_or_sorcery
+                                    and not (even_lock and int(c.cmc) % 2 == 0)
+                                    and int(c.cmc) <= avail
+                                    and _can_pay_card_colors(c, cols)
+                                ),
+                                None,
+                            )
+                            if sil_c is not None:
+                                _spend_seat_mana(seat, int(sil_c.cmc))
+                                seat.hand.remove(sil_c)
+                                seat.graveyard.append(sil_c)
+                                if _resolve_stack_priority(seats, seat, sil_c, turn, is_critical=True):
+                                    seat.silence_until_turn = turn
+                                avail = _seat_untapped_mana(seat)
+                                cols = _seat_color_sources(seat)
                         if _resolve_stack_priority(seats, seat, primary_sp or seat.cmdrs[0], turn, is_critical=True):
                             for o in seats:
                                 if o.idx != s_idx:
@@ -877,10 +1024,10 @@ def simulate_pod(
                             end_turn = turn
                             break
 
-                    # Proactive Pay-N-life: Draw-N refill (Griselbrand) + The One Ring tap draw + Proteus Staff
+                    # Proactive Pay-N-life: Draw-N refill (Griselbrand) + The One Ring tap draw + Proteus Staff + Wishclaw
                     if len(seat.hand) < 9:
                         _activate_pay_life_draw(seat, max_activations=1, min_life_buffer=9)
-                    for bp in seat.battlefield:
+                    for bp in list(seat.battlefield):
                         if bp.card.is_burden_draw_ring and not bp.tapped:
                             bp.tapped = True
                             bp.counters += 1
@@ -891,10 +1038,41 @@ def simulate_pod(
                             bp.tapped = True
                             seat.tokens.pop()
                             _polymorph_flip(seat, seats, turn, count=1)
+                        elif bp.card.activated_wishclaw_tutor and not bp.tapped and bp.counters > 0 and avail >= 1:
+                            _spend_seat_mana(seat, 1)
+                            avail = _seat_untapped_mana(seat)
+                            bp.tapped = True
+                            bp.counters -= 1
+                            has_bouncer_now = any(p.card.bounces_perm_on_spell_cast for p in seat.battlefield) or any(c.bounces_perm_on_spell_cast for c in seat.hand)
+                            has_poly_now = any(c.is_polymorph_spell for c in seat.hand) or any(cm.pw_polymorph_cost > 0 for i, cm in enumerate(seat.cmdrs) if seat.cmdr_on_board[i])
+                            _resolve_pod_tutor(
+                                seat,
+                                bp.card,
+                                avail,
+                                rng,
+                                has_bouncer=has_bouncer_now,
+                                has_tokens=bool(seat.tokens),
+                                has_poly=has_poly_now,
+                            )
+                            opps_alive = [o for o in seats if o.idx != s_idx and o.alive]
+                            if opps_alive and bp in seat.battlefield:
+                                seat.battlefield.remove(bp)
+                                opps_alive[0].battlefield.append(bp)
 
-                    # Free / cheap ramp first; Undaunted discounts Divergent Transformations
+                    # Free / cheap ramp & rituals first; Undaunted discounts Divergent Transformations
                     opp_alive_cnt = sum(1 for o in seats if o.idx != s_idx and o.alive)
                     played = False
+
+                    def _can_pitch_mox(c: CardProfile) -> bool:
+                        if c.mox_pitch_type == "nonland":
+                            return any(
+                                o is not c and not o.is_land and "Artifact" not in o.card_types
+                                for o in seat.hand
+                            )
+                        if c.mox_pitch_type == "land":
+                            return any(o is not c and (o.is_land or o.is_mdfc_land) for o in seat.hand)
+                        return True
+
                     cands = sorted(
                         (
                             c
@@ -902,12 +1080,14 @@ def simulate_pod(
                             if not c.is_land
                             and not c.is_mdfc_land
                             and not c.is_interaction
+                            and not (c.grants_protection_or_silence and c.is_instant_or_sorcery)
                             and not (even_lock and int(c.cmc) % 2 == 0)
                             and max(0, int(c.cmc) - (opp_alive_cnt if c.has_undaunted else 0)) <= avail
                             and _can_pay_card_colors(c, cols)
+                            and _can_pitch_mox(c)
                         ),
                         key=lambda c: (
-                            0 if (c.cmc == 0 or c.rock_net_mana > 0 or c.rock_burst_mana > 0) else (
+                            0 if (c.cmc == 0 or c.rock_net_mana > 0 or c.rock_burst_mana > 0 or c.ritual_net_mana > 0) else (
                                 1 if c.creates_tokens_on_cast > 0 else (
                                     2 if (c.is_polymorph_spell or c.draw_engine or c.tutor_target != "none") else 3
                                 )
@@ -919,8 +1099,41 @@ def simulate_pod(
                         sp = cands[0]
                         eff_sp_cost = max(0, int(sp.cmc) - (opp_alive_cnt if sp.has_undaunted else 0))
                         is_crit = bool(sp.is_polymorph_spell or sp.is_ad_nauseam or sp.is_wincon or sp.combo_tags)
+                        if is_crit and seat.silence_until_turn != turn:
+                            sil_c = next(
+                                (
+                                    c for c in seat.hand
+                                    if c.grants_protection_or_silence
+                                    and c.is_instant_or_sorcery
+                                    and not (even_lock and int(c.cmc) % 2 == 0)
+                                    and int(c.cmc) + eff_sp_cost <= avail
+                                    and _can_pay_card_colors(c, cols)
+                                ),
+                                None,
+                            )
+                            if sil_c is not None:
+                                _spend_seat_mana(seat, int(sil_c.cmc))
+                                seat.hand.remove(sil_c)
+                                seat.graveyard.append(sil_c)
+                                if _resolve_stack_priority(seats, seat, sil_c, turn, is_critical=True):
+                                    seat.silence_until_turn = turn
+                                avail = _seat_untapped_mana(seat)
+                                cols = _seat_color_sources(seat)
                         _spend_seat_mana(seat, eff_sp_cost)
                         seat.hand.remove(sp)
+                        if sp.mox_pitch_type == "nonland":
+                            pitch_o = next(
+                                (o for o in seat.hand if not o.is_land and "Artifact" not in o.card_types and not (o.is_creature and o.cmc >= 7)),
+                                next((o for o in seat.hand if not o.is_land and "Artifact" not in o.card_types), None),
+                            )
+                            if pitch_o is not None:
+                                seat.hand.remove(pitch_o)
+                                seat.exile.append(pitch_o)
+                        elif sp.mox_pitch_type == "land":
+                            pitch_l = next((o for o in seat.hand if o.is_land or o.is_mdfc_land), None)
+                            if pitch_l is not None:
+                                seat.hand.remove(pitch_l)
+                                seat.graveyard.append(pitch_l)
                         _apply_tax_triggers(seats, seat, sp)
                         if _resolve_stack_priority(seats, seat, sp, turn, is_critical=is_crit):
                             if sp.is_instant_or_sorcery:
@@ -942,17 +1155,58 @@ def simulate_pod(
                                         _polymorph_flip(seat, seats, turn, count=n_flip)
                                 if sp.draw_burst > 0:
                                     _draw_seat(seat, sp.draw_burst, mandatory=False)
+                                if sp.impulse_draw > 0:
+                                    _draw_seat(seat, sp.impulse_draw, mandatory=False)
                                 if sp.tucks_from_hand_to_top > 0:
                                     for _tk in range(min(sp.tucks_from_hand_to_top, len(seat.hand))):
                                         b_idx = next((i for i, c in enumerate(seat.hand) if c.is_creature and c.cmc >= 7), None)
                                         tuck_c = seat.hand.pop(b_idx) if b_idx is not None else seat.hand.pop()
                                         seat.library.appendleft(tuck_c)
                                 if sp.tutor_target != "none" and seat.library:
-                                    _draw_seat(seat, 1, mandatory=False)
+                                    has_bouncer_now = any(p.card.bounces_perm_on_spell_cast for p in seat.battlefield) or any(c.bounces_perm_on_spell_cast for c in seat.hand)
+                                    has_poly_now = any(c.is_polymorph_spell for c in seat.hand) or any(cm.pw_polymorph_cost > 0 for i, cm in enumerate(seat.cmdrs) if seat.cmdr_on_board[i])
+                                    found_t = _resolve_pod_tutor(
+                                        seat,
+                                        sp,
+                                        avail,
+                                        rng,
+                                        has_bouncer=has_bouncer_now,
+                                        has_tokens=bool(seat.tokens),
+                                        has_poly=has_poly_now,
+                                    )
+                                    if (
+                                        found_t is not None
+                                        and sp.has_bargain_free_cast_4
+                                        and seat.tokens
+                                        and found_t.cmc <= 4
+                                        and not found_t.is_interaction
+                                        and not found_t.is_land
+                                        and found_t in seat.hand
+                                    ):
+                                        seat.tokens.pop()
+                                        seat.hand.remove(found_t)
+                                        if found_t.is_instant_or_sorcery:
+                                            seat.graveyard.append(found_t)
+                                            if found_t.creates_tokens_on_cast > 0:
+                                                seat.tokens.extend(
+                                                    (found_t.spawned_token_power, turn, found_t.tokens_have_haste, False)
+                                                    for _ in range(found_t.creates_tokens_on_cast)
+                                                )
+                                            if found_t.is_polymorph_spell and seat.tokens:
+                                                seat.tokens.pop()
+                                                _polymorph_flip(seat, seats, turn, count=1)
+                                        else:
+                                            seat.battlefield.append(_Perm(card=found_t, entered_turn=turn, tapped=False))
                                 if sp.ritual_net_mana > 0:
-                                    seat.pending_next_main_colorless += sp.ritual_net_mana
+                                    bonus = sp.ritual_threshold_bonus if len(seat.graveyard) >= 7 else 0
+                                    seat.turn_burst_mana += int(sp.cmc) + sp.ritual_net_mana + bonus
                             else:
-                                new_p = _Perm(card=sp, entered_turn=turn, tapped=enter_tapped and (("Artifact" in sp.card_types) or sp.is_creature))
+                                new_p = _Perm(
+                                    card=sp,
+                                    entered_turn=turn,
+                                    tapped=enter_tapped and (("Artifact" in sp.card_types) or sp.is_creature),
+                                    counters=3 if sp.activated_wishclaw_tutor else 0,
+                                )
                                 seat.battlefield.append(new_p)
                                 if sp.creates_tokens_on_cast > 0:
                                     seat.tokens.extend(
@@ -1070,6 +1324,7 @@ def simulate_pod(
                     break
 
                 # 6. End step & Cleanup discard
+                seat.turn_burst_mana = 0
                 for p in seat.battlefield:
                     if p.card.end_step_draw > 0:
                         _draw_seat(seat, p.card.end_step_draw, mandatory=p.card.has_mandatory_end_step_draw)

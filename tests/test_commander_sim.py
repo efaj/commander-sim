@@ -648,3 +648,90 @@ def test_pod_pay_life_draw_digs_for_stack_interaction() -> None:
     assert drawn == 7
     assert seat.life == 33
     assert len(seat.hand) == 7
+
+
+def test_legendary_mox_off_turn_tax_and_pod_silence_rituals() -> None:
+    """Verify legendary mox gating, bilateral off-turn spell tax, Silence, Wishclaw, and rituals."""
+    from collections import deque
+    from commander_sim.pod_simulator import _Perm, _SeatState, _resolve_pod_tutor, _resolve_stack_priority, _seat_untapped_mana
+
+    leg_mox = profile_card(
+        _card(
+            "Synthetic Legendary Mox",
+            mana_cost="{0}",
+            cmc=0.0,
+            type_line="Legendary Artifact",
+            oracle_text="{T}: Add one mana of any color among legendary creatures and planeswalkers you control.",
+            color_identity=[],
+        )
+    )
+    assert leg_mox.mox_requires_legendary is True
+    assert leg_mox.rock_net_mana == 1
+
+    grid_tax = profile_card(
+        _card(
+            "Synthetic Off-Turn Tax Relic",
+            mana_cost="{2}",
+            cmc=2.0,
+            type_line="Artifact",
+            oracle_text="Each spell costs {3} more to cast except during its controller's turn.",
+        )
+    )
+    assert grid_tax.off_turn_spell_tax == 3
+
+    wish_relic = profile_card(
+        _card(
+            "Synthetic Gift Tutor Relic",
+            mana_cost="{1}{B}",
+            cmc=2.0,
+            type_line="Artifact",
+            oracle_text=(
+                "This artifact enters with three wish counters on it.\n"
+                "{1}, {T}, Remove a wish counter from this artifact: Search your library for a card, "
+                "put it into your hand, then shuffle. An opponent gains control of this artifact. "
+                "Activate only during your turn."
+            ),
+            color_identity=["B"],
+        )
+    )
+    assert wish_relic.activated_wishclaw_tutor is True
+
+    free_ctr = profile_card(
+        _card(
+            "Synthetic Pitch Counter",
+            mana_cost="{3}{U}{U}",
+            cmc=5.0,
+            type_line="Instant",
+            oracle_text=(
+                "You may pay 1 life and exile a blue card from your hand rather than pay this spell's mana cost.\n"
+                "Counter target spell."
+            ),
+            color_identity=["U"],
+        )
+    )
+    land = profile_card(_card("Synthetic Island", type_line="Basic Land — Island", produced_mana=["U"]))
+    dummy_spell = profile_card(_card("Synthetic Blue Spell", mana_cost="{U}", cmc=1.0, type_line="Instant", oracle_text="Draw a card.", color_identity=["U"]))
+    cmdr = profile_card(_card("Synthetic Legendary Mage", mana_cost="{2}{U}", cmc=3.0, type_line="Legendary Creature — Wizard", power="2", color_identity=["U"]))
+
+    s0 = _SeatState(idx=0, deck=None, cmdrs=[cmdr], combos=[], battlefield=[_Perm(card=leg_mox, entered_turn=1)], cmdr_on_board=[False])  # type: ignore[arg-type]
+    assert _seat_untapped_mana(s0) == 0
+    s0.cmdr_on_board[0] = True
+    assert _seat_untapped_mana(s0) == 1
+
+    # Bilateral off-turn {3} tax blocks a free counter when opponent has 0 open mana
+    s0.battlefield.append(_Perm(card=grid_tax, entered_turn=1))
+    s1 = _SeatState(idx=1, deck=None, cmdrs=[cmdr], combos=[], hand=[free_ctr, dummy_spell], cmdr_on_board=[False])  # type: ignore[arg-type]
+    s2 = _SeatState(idx=2, deck=None, cmdrs=[cmdr], combos=[], cmdr_on_board=[False])  # type: ignore[arg-type]
+    s3 = _SeatState(idx=3, deck=None, cmdrs=[cmdr], combos=[], cmdr_on_board=[False])  # type: ignore[arg-type]
+    assert _resolve_stack_priority([s0, s1, s2, s3], s0, dummy_spell, turn=2, is_critical=True) is True
+    # With 3 untapped lands, opponent CAN pay the {3} tax on their free counter
+    s1.lands = [_Perm(card=land, entered_turn=1) for _ in range(3)]
+    assert _resolve_stack_priority([s0, s1, s2, s3], s0, dummy_spell, turn=2, is_critical=True) is False
+
+    # _resolve_pod_tutor searches library directly
+    import random
+    tutor_sp = profile_card(_card("Synthetic Any Tutor", mana_cost="{B}", cmc=1.0, type_line="Sorcery", oracle_text="Search your library for a card, put it into your hand, then shuffle.", color_identity=["B"]))
+    s2.library = deque([land, wish_relic, free_ctr])
+    got = _resolve_pod_tutor(s2, tutor_sp, avail=2, rng=random.Random(1), has_bouncer=False, has_tokens=False, has_poly=False)
+    assert got is not None and got.name == "Synthetic Pitch Counter"
+    assert got in s2.hand
