@@ -1430,9 +1430,10 @@ def simulate_deck(
         hand: list[Any] = []
         library: deque[Any]
         lib_start_idx = 0
-        max_mulls = 3 if prof.strict_mulligan_level >= 2 else 2
+        max_mulls = 4 if prof.strict_mulligan_level >= 2 else 3
         for mulls in range(max_mulls + 1):
             seven = deck[:7]
+            seven_low_arts = sum(1 for c in seven if "Artifact" in c.card_types and not c.is_land and c.cmc <= 1)
             early_sources = sum(
                 1
                 for c in seven
@@ -1443,7 +1444,7 @@ def simulate_deck(
                     c.cmc <= 1
                     and (
                         c.is_dork
-                        or c.rock_net_mana > 0
+                        or (c.rock_net_mana > 0 and (not c.mox_requires_legendary or any(cm.cmc <= 2 for cm in cmdrs)) and (not c.mox_metalcraft or seven_low_arts >= 3))
                         or c.rock_burst_mana > 0
                         or c.artifact_ramp_count > 0
                         or c.ritual_net_mana > 0
@@ -1479,15 +1480,16 @@ def simulate_deck(
                 keep_ok = (2 <= early_sources <= 4) and (has_cedh_gas or (mulls >= 2 and has_protection))
 
             if keep_ok or mulls == max_mulls:
-                if mulls == 0:
+                if mulls <= 1:
                     hand = list(seven)
                     lib_start_idx = 7
                 else:
                     min_keep = 4 if prof.strict_mulligan_level >= 2 else 5
-                    keep_n = max(min_keep, 7 - mulls)
+                    keep_n = max(min_keep, 8 - mulls)
                     kept = sorted(
                         seven,
                         key=lambda c: (
+                            1 if (c.is_creature and c.cmc >= 7) else 0,
                             0
                             if (
                                 c.is_land
@@ -1553,6 +1555,7 @@ def simulate_deck(
         alt_win_fulfilled = False
         pending_next_main_colorless = 0
         pending_next_main_any = 0
+        floating_pool: Counter[str] = Counter()
         auto_counter_used_turn: dict[int, int] = {}
         copy_spell_used_turn: dict[int, int] = {}
         token_entries: list[tuple[frozenset[str], frozenset[str]]] = []
@@ -1843,9 +1846,21 @@ def simulate_deck(
         ) -> None:
             nonlocal mana_left, treasure_count, tapped_treasures_this_turn
             if cost <= mana_left:
+                rem_fl = cost
+                for _fc in ("C", "W", "U", "B", "R", "G", "ANY"):
+                    if rem_fl <= 0:
+                        break
+                    _hv = floating_pool.get(_fc, 0)
+                    if _hv > 0:
+                        _u = min(rem_fl, _hv)
+                        floating_pool[_fc] -= _u
+                        if floating_pool[_fc] == 0:
+                            del floating_pool[_fc]
+                        rem_fl -= _u
                 mana_left -= cost
                 return
             deficit = cost - mana_left
+            floating_pool.clear()
             mana_left = 0
             if via_improvise:
                 # Pay only required off-color pips by sacrificing Treasures; tap remaining for generic Improvise!
@@ -2136,6 +2151,31 @@ def simulate_deck(
                 convoke_total=conv_total,
                 convoke_colors=conv_cols,
             )
+            if can_pips and floating_pool:
+                fl_total = sum(floating_pool.values())
+                if fl_total > 0:
+                    board_avail = max(0, mana_left - fl_total)
+                    usable_fl = 0
+                    leftover_spec_fl = 0
+                    total_card_pips = 0
+                    for _col in ("W", "U", "B", "R", "G", "C"):
+                        _need = card.pip_counts.get(_col, 0)
+                        total_card_pips += _need
+                        _have = floating_pool.get(_col, 0)
+                        _m = min(_have, _need)
+                        usable_fl += _m
+                        leftover_spec_fl += _have - _m
+                    gen_of_cost = max(0, eff_cost - total_card_pips)
+                    eff_usable = (
+                        board_avail
+                        + usable_fl
+                        + min(leftover_spec_fl, gen_of_cost)
+                        + floating_pool.get("ANY", 0)
+                        + _spendable_treasures()
+                        + _spendable_spirit_guides()
+                    )
+                    if eff_cost > eff_usable:
+                        can_pips = False
             return eff_cost, can_pips
 
         def _pay_for_card(
@@ -3767,10 +3807,12 @@ def simulate_deck(
             _on_spell_cast(card, is_inst_sorc=card.is_instant_or_sorcery)
             if card.ritual_net_mana > 0:
                 if card.ritual_scales_sac_cmc and sac_ritual_cmc > 0:
-                    mana_left += sac_ritual_cmc
+                    rit_gross = sac_ritual_cmc
                 else:
                     thresh = card.ritual_threshold_bonus if len(graveyard) >= 7 else 0
-                    mana_left += int(card.cmc) + card.ritual_net_mana + thresh
+                    rit_gross = int(card.cmc) + card.ritual_net_mana + thresh
+                mana_left += rit_gross
+                floating_pool[card.ritual_mana_color] += rit_gross
             if card.turn_land_doubler_type != "":
                 turn_doublers_active.append(card.turn_land_doubler_type)
                 urborg_on = any(c.is_urborg for c in lands_in_play)
@@ -4000,7 +4042,9 @@ def simulate_deck(
                 if placed.is_creature or placed.crew_power > 0:
                     summoning_sick.add(id(placed))
                 elif placed.rock_burst_mana > 0 and zone_source != "cascade":
-                    mana_left += placed.rock_burst_mana + _nonland_mana_bonus_total()
+                    burst_amt = placed.rock_burst_mana + _nonland_mana_bonus_total()
+                    mana_left += burst_amt
+                    floating_pool[placed.burst_mana_color] += burst_amt
                 elif (
                     placed.rock_net_mana > 0
                     and (not placed.mox_metalcraft or _artifact_count() >= 3)
@@ -4449,9 +4493,14 @@ def simulate_deck(
                 _play_land_drop(chosen_land, from_gy=from_gy)
 
             mana_left = _available_mana_for_turn() + attack_charge_mana_this_turn
+            floating_pool.clear()
             if saga_construct_spent > 0:
                 _spend_mana(saga_construct_spent)
             mana_left += saga_burst_mana + pending_next_main_colorless + pending_next_main_any
+            if saga_burst_mana + pending_next_main_colorless > 0:
+                floating_pool["C"] += saga_burst_mana + pending_next_main_colorless
+            if pending_next_main_any > 0:
+                floating_pool["ANY"] += pending_next_main_any
             pending_next_main_colorless = 0
             pending_next_main_any = 0
             mana_by_turn[turn].append(mana_left)
