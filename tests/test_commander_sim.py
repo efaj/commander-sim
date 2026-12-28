@@ -735,3 +735,58 @@ def test_legendary_mox_off_turn_tax_and_pod_silence_rituals() -> None:
     got = _resolve_pod_tutor(s2, tutor_sp, avail=2, rng=random.Random(1), has_bouncer=False, has_tokens=False, has_poly=False)
     assert got is not None and got.name == "Synthetic Pitch Counter"
     assert got in s2.hand
+
+    # _check_combo_win enforces active mox prerequisites and 2-permanent bouncer loop physics
+    from commander_sim.pod_simulator import _CompiledPodCombo, _check_combo_win
+
+    bouncer = profile_card(
+        _card(
+            "Synthetic Bouncer Leviathan",
+            mana_cost="{5}{U}{U}",
+            cmc=7.0,
+            type_line="Creature — Kraken",
+            oracle_text="Whenever you cast a spell, return target nonland permanent you don't control to its owner's hand.",
+            color_identity=["U"],
+        )
+    )
+    mill_altar = profile_card(
+        _card(
+            "Synthetic Mill Altar",
+            mana_cost="{2}",
+            cmc=2.0,
+            type_line="Artifact",
+            oracle_text="Whenever another permanent you control enters, each opponent mills a card.",
+        )
+    )
+    zero_rock = profile_card(
+        _card(
+            "Synthetic Zero Rock",
+            mana_cost="{0}",
+            cmc=0.0,
+            type_line="Artifact",
+            oracle_text="{T}: Add {C}.",
+        )
+    )
+    bouncer_combo = _CompiledPodCombo(
+        pieces=(("synthetic bouncer leviathan", frozenset({"B"})), ("synthetic legendary mox", frozenset({"B"}))),
+        named_keys=frozenset({"synthetic bouncer leviathan", "synthetic legendary mox"}),
+        extra_required_cards=0,
+        extra_mana_needed=0,
+        produces=("infinite storm count",),
+    )
+    s_b = _SeatState(
+        idx=0,
+        deck=None,  # type: ignore[arg-type]
+        cmdrs=[cmdr],
+        combos=[bouncer_combo],
+        battlefield=[_Perm(card=bouncer, entered_turn=1), _Perm(card=leg_mox, entered_turn=1), _Perm(card=mill_altar, entered_turn=1)],
+        cmdr_on_board=[False],
+    )
+    # Rejected without legendary commander on board
+    assert _check_combo_win(s_b, [s_b, s1, s2, s3], random.Random(1)) is None
+    # Still rejected with commander but no 2nd 0-MV bounce target
+    s_b.cmdr_on_board[0] = True
+    assert _check_combo_win(s_b, [s_b, s1, s2, s3], random.Random(1)) is None
+    # Accepted once legendary commander + 2nd 0-MV rock + mill outlet are present
+    s_b.hand.append(zero_rock)
+    assert _check_combo_win(s_b, [s_b, s1, s2, s3], random.Random(1)) is not None

@@ -4933,14 +4933,53 @@ def simulate_deck(
                         all_bf_cmdrs = [*battlefield, *[cm for i, cm in enumerate(cmdrs) if cmdr_on_board[i]]]
                         all_known = [*all_bf_cmdrs, *hand]
                         has_bouncer = any(p.bounces_perm_on_spell_cast for p in all_bf_cmdrs)
+                        art_cnt_now = _artifact_count()
+                        has_leg_now = _has_legendary_creature_or_pw()
+
+                        def _active_rock_out_sim(p: CardProfile) -> int:
+                            if (p.mox_requires_legendary and not has_leg_now) or (p.mox_metalcraft and art_cnt_now < 3):
+                                return 0
+                            return max(p.rock_net_mana, p.rock_burst_mana)
+
+                        bounceables_sim = [
+                            p for p in all_known
+                            if not p.is_land and not p.is_instant_or_sorcery and not p.bounces_perm_on_spell_cast
+                        ]
+                        can_bounce_storm_sim = False
+                        can_bounce_mana_sim = False
+                        for _bi in range(len(bounceables_sim)):
+                            _ba = bounceables_sim[_bi]
+                            _oa = _active_rock_out_sim(_ba)
+                            for _bj in range(_bi + 1, len(bounceables_sim)):
+                                _bb = bounceables_sim[_bj]
+                                _net = _oa + _active_rock_out_sim(_bb) - int(_ba.cmc) - int(_bb.cmc)
+                                if _net >= 0:
+                                    can_bounce_storm_sim = True
+                                    if _net >= 1:
+                                        can_bounce_mana_sim = True
+                                        break
+                            if can_bounce_mana_sim:
+                                break
+
                         combo_prods: set[str] = set()
                         if compiled_combos is not None:
                             for cl_c in compiled_combos:
                                 if all(
-                                    any(p.name_cf == pc.name_cf for p in all_bf_cmdrs)
+                                    any(
+                                        p.name_cf == pc.name_cf
+                                        and (not p.mox_requires_legendary or has_leg_now)
+                                        and (not p.mox_metalcraft or art_cnt_now >= 3)
+                                        for p in all_bf_cmdrs
+                                    )
                                     for pc in cl_c.pieces
                                     if "B" in pc.zones
                                 ):
+                                    uses_bnc_c = any(
+                                        any(p.name_cf == pc.name_cf and p.bounces_perm_on_spell_cast for p in all_bf_cmdrs)
+                                        for pc in cl_c.pieces
+                                    )
+                                    if uses_bnc_c and not can_bounce_storm_sim:
+                                        continue
                                     combo_prods.update(cl_c.produces)
                         direct_win = any(
                             any(k in pr for k in ("win the game", "damage", "lifeloss", "lose life"))
@@ -4962,7 +5001,7 @@ def simulate_deck(
                             opp_flying_blockers[:] = [0, 0, 0]
                         else:
                             inf_turns = any("infinite turns" in pr or "near-infinite turns" in pr for pr in combo_prods)
-                            inf_colorless = any("infinite colorless mana" in pr or "near-infinite colorless mana" in pr for pr in combo_prods) or has_bouncer
+                            inf_colorless = any("infinite colorless mana" in pr or "near-infinite colorless mana" in pr for pr in combo_prods) or (has_bouncer and can_bounce_mana_sim)
                             inf_colored = any(
                                 (
                                     "infinite colored mana" in pr
@@ -4975,20 +5014,22 @@ def simulate_deck(
                                 )
                                 for pr in combo_prods
                             )
-                            inf_storm = any("storm count" in pr for pr in combo_prods) or has_bouncer
+                            inf_storm = any("storm count" in pr for pr in combo_prods) or (has_bouncer and can_bounce_storm_sim)
                             inf_draw = any("infinite card draw" in pr for pr in combo_prods)
                             inf_all_draw = any("infinite card draw for all players" in pr for pr in combo_prods)
                             inf_tokens = any("infinite creature tokens" in pr for pr in combo_prods)
                             inf_etb = any("infinite creature etb" in pr or "infinite artifact etb" in pr or "infinite death triggers" in pr for pr in combo_prods)
                             painless_colored_rock = any(
-                                p.is_artifact and not p.is_land and p.colored_mana_self_damage == 0 and bool(p.produced_mana) and any(c in ("W", "U", "B", "R", "G") for c in p.produced_mana)
+                                p.is_artifact and not p.is_land and p.colored_mana_self_damage == 0
+                                and _active_rock_out_sim(p) > 0 and bool(p.produced_mana) and any(c in ("W", "U", "B", "R", "G") for c in p.produced_mana)
                                 for p in all_known
                             )
                             pain_colored_rock = any(
-                                p.is_artifact and not p.is_land and p.colored_mana_self_damage > 0 and bool(p.produced_mana)
+                                p.is_artifact and not p.is_land and p.colored_mana_self_damage > 0
+                                and _active_rock_out_sim(p) > 0 and bool(p.produced_mana)
                                 for p in all_known
                             )
-                            if inf_colorless and has_bouncer and painless_colored_rock:
+                            if inf_colorless and has_bouncer and can_bounce_mana_sim and painless_colored_rock:
                                 inf_colored = True
                             has_kinnan_flip = any(p.activated_look_top_creature_cost > 0 for p in all_bf_cmdrs) and (inf_colorless or inf_colored)
                             if has_kinnan_flip and any(

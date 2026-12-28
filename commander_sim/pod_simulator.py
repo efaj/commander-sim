@@ -681,27 +681,66 @@ def _check_combo_win(
     all_bf = [p.card for p in seat.battlefield] + [cm for i, cm in enumerate(seat.cmdrs) if seat.cmdr_on_board[i]]
     all_known = [*all_bf, *seat.hand]
     has_bouncer = any(c.bounces_perm_on_spell_cast for c in all_bf)
+    art_cnt = _seat_artifact_count(seat)
+    has_leg = _seat_has_legendary_creature_or_pw(seat)
+
+    def _active_rock_out(c: CardProfile) -> int:
+        if not _rock_active_for_seat(c, art_cnt, has_leg):
+            return 0
+        return max(c.rock_net_mana, c.rock_burst_mana)
+
+    bounceables = [
+        c for c in all_known
+        if not c.is_land and not c.is_instant_or_sorcery and not c.bounces_perm_on_spell_cast
+        and not (even_lock and int(c.cmc) % 2 == 0)
+    ]
+    can_bounce_storm = False
+    can_bounce_mana = False
+    for i in range(len(bounceables)):
+        a = bounceables[i]
+        out_a = _active_rock_out(a)
+        for j in range(i + 1, len(bounceables)):
+            b = bounceables[j]
+            net = out_a + _active_rock_out(b) - int(a.cmc) - int(b.cmc)
+            if net >= 0:
+                can_bounce_storm = True
+                if net >= 1:
+                    can_bounce_mana = True
+                    break
+        if can_bounce_mana:
+            break
 
     for cl in seat.combos:
         need_cost = cl.extra_mana_needed
         missing = False
         primary_spell: CardProfile | None = None
+        uses_bouncer = False
         for pk, zones in cl.pieces:
+            matched_c: CardProfile | None = None
             if pk in bf_names and "B" in zones:
-                continue
-            if pk in hand_names and ("H" in zones or "B" in zones):
+                matched_c = next((c for c in all_bf if c.name.strip().casefold() == pk), None)
+            elif pk in hand_names and ("H" in zones or "B" in zones):
                 h_c = next(c for c in seat.hand if c.name.strip().casefold() == pk)
                 if even_lock and int(h_c.cmc) % 2 == 0:
                     missing = True
                     break
                 need_cost += int(h_c.cmc)
                 primary_spell = h_c
-                continue
-            if pk in gy_names and "G" in zones:
-                continue
-            missing = True
-            break
+                matched_c = h_c
+            elif pk in gy_names and "G" in zones:
+                matched_c = next((c for c in seat.graveyard if c.name.strip().casefold() == pk), None)
+            else:
+                missing = True
+                break
+            if matched_c is not None:
+                if (matched_c.mox_requires_legendary and not has_leg) or (matched_c.mox_metalcraft and art_cnt < 3):
+                    missing = True
+                    break
+                if matched_c.bounces_perm_on_spell_cast:
+                    uses_bouncer = True
         if missing or need_cost > avail_mana:
+            continue
+        if uses_bouncer and not can_bounce_storm:
             continue
 
         prods = cl.produces
@@ -718,22 +757,27 @@ def _check_combo_win(
         if any("infinite card draw for all players" in pr for pr in prods):
             if any(c.opp_draw_ping_damage > 0 for c in [*all_known, *seat.library]):
                 return ("combo", primary_spell)
-        inf_colorless = any("colorless mana" in pr for pr in prods) or has_bouncer
+        inf_colorless = any("colorless mana" in pr for pr in prods) or (has_bouncer and can_bounce_mana)
         inf_colored = any(
             ("colored mana" in pr) or ("infinite" in pr and "mana" in pr and "colorless" not in pr)
             for pr in prods
         )
-        inf_storm = any("storm count" in pr for pr in prods) or has_bouncer
+        if uses_bouncer and not can_bounce_mana:
+            inf_colorless = False
+            inf_colored = False
+        inf_storm = any("storm count" in pr for pr in prods) or (has_bouncer and can_bounce_storm)
         inf_draw = any("infinite card draw" in pr for pr in prods)
         painless_colored = any(
-            ("Artifact" in c.card_types) and not c.is_land and c.colored_mana_self_damage == 0 and any(x in ("W", "U", "B", "R", "G") for x in c.produced_mana)
+            ("Artifact" in c.card_types) and not c.is_land and c.colored_mana_self_damage == 0
+            and _active_rock_out(c) > 0 and any(x in ("W", "U", "B", "R", "G") for x in c.produced_mana)
             for c in all_known
         )
         pain_colored = any(
-            ("Artifact" in c.card_types) and not c.is_land and c.colored_mana_self_damage > 0 and bool(c.produced_mana)
+            ("Artifact" in c.card_types) and not c.is_land and c.colored_mana_self_damage > 0
+            and _active_rock_out(c) > 0 and bool(c.produced_mana)
             for c in all_known
         )
-        if inf_colorless and has_bouncer and painless_colored:
+        if inf_colorless and has_bouncer and can_bounce_mana and painless_colored:
             inf_colored = True
         if any(c.activated_look_top_creature_cost > 0 for c in all_bf) and (inf_colorless or inf_colored):
             if any(c.activated_sink_cost > 0 or c.bounces_perm_on_spell_cast for c in [*all_bf, *seat.library]):
@@ -1119,6 +1163,8 @@ def simulate_pod(
                                     seat.silence_until_turn = turn
                                 avail = _seat_untapped_mana(seat)
                                 cols = _seat_color_sources(seat)
+                                if sp not in seat.hand or eff_sp_cost > avail:
+                                    continue
                         _spend_seat_mana(seat, eff_sp_cost)
                         seat.hand.remove(sp)
                         if sp.mox_pitch_type == "nonland":
