@@ -340,6 +340,7 @@ def _pay_seat_cost(seat: _SeatState, card: CardProfile | None, total_cost: int) 
     if total_cost <= 0:
         return True
     float_used, matched_srcs, any_used, tr_used, generic_needed = plan
+    sources = _gather_untapped_sources(seat)
     for col, amt in float_used.items():
         seat.floating_mana[col] -= amt
     if any_used > 0:
@@ -347,7 +348,6 @@ def _pay_seat_cost(seat: _SeatState, card: CardProfile | None, total_cost: int) 
     if tr_used > 0:
         seat.treasures -= tr_used
 
-    sources = _gather_untapped_sources(seat)
     for si in matched_srcs:
         perm, amt, allowed = sources[si]
         perm.tapped = True
