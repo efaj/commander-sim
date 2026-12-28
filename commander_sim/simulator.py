@@ -1551,6 +1551,8 @@ def simulate_deck(
         spells_cast_this_turn = 0
         self_loss_run = False
         alt_win_fulfilled = False
+        pending_next_main_colorless = 0
+        pending_next_main_any = 0
         auto_counter_used_turn: dict[int, int] = {}
         copy_spell_used_turn: dict[int, int] = {}
         token_entries: list[tuple[frozenset[str], frozenset[str]]] = []
@@ -4431,7 +4433,9 @@ def simulate_deck(
             mana_left = _available_mana_for_turn() + attack_charge_mana_this_turn
             if saga_construct_spent > 0:
                 _spend_mana(saga_construct_spent)
-            mana_left += saga_burst_mana
+            mana_left += saga_burst_mana + pending_next_main_colorless + pending_next_main_any
+            pending_next_main_colorless = 0
+            pending_next_main_any = 0
             mana_by_turn[turn].append(mana_left)
             flash_tempo_mode = (
                 any(cm.spawns_tokens_on_opp_cast for cm in cmdrs)
@@ -4543,7 +4547,21 @@ def simulate_deck(
                 raw_spendable = mana_left + _spendable_treasures() + _spendable_spirit_guides()
 
                 reserve_mana = 0
-                if turn >= prof.hold_interaction_from_turn and not any(c.is_free_interaction for c in hand):
+                has_drain_counter = any(
+                    c.ast_counter_next_main_mana_mode != "none" and 1 <= c.cmc <= 2
+                    for c in hand
+                )
+                if (
+                    has_drain_counter
+                    and turn >= (2 if prof.bracket >= 4 else 3)
+                    and raw_spendable >= 2
+                    and (
+                        any(not cmdr_on_board[i] and cmdrs[i].cmc >= 4 for i in range(len(cmdrs)))
+                        or any(c.cmc >= 4 for c in hand)
+                    )
+                ):
+                    reserve_mana = 2
+                elif turn >= prof.hold_interaction_from_turn and not any(c.is_free_interaction for c in hand):
                     paid_inst_inter = [
                         int(c.cmc)
                         for c in hand
@@ -6992,6 +7010,11 @@ def simulate_deck(
                             ans_cands.sort(
                                 key=lambda item: (
                                     0 if item[0] else 1,
+                                    0 if (
+                                        (item[2].ast_counter_next_main_mana_mode != "none" or item[2].ast_counter_treasures_per_mv)
+                                        and item[1] <= mana_left
+                                    ) else 1,
+                                    0 if (item[1] > 0 and item[1] <= mana_left) else 1,
                                     0 if item[2].is_free_interaction else 1,
                                     item[1],
                                     item[2].cmc,
@@ -7006,6 +7029,16 @@ def simulate_deck(
                             if not best_bb:
                                 hand.remove(best_ans)
                                 graveyard.append(best_ans)
+                            est_mv = 3 if prof.bracket >= 5 else 4
+                            if best_ans.ast_counter_next_main_mana_mode == "colorless":
+                                pending_next_main_colorless += est_mv
+                            elif best_ans.ast_counter_next_main_mana_mode == "any":
+                                pending_next_main_any += est_mv
+                            if best_ans.ast_counter_treasures_per_mv:
+                                treasure_count += est_mv
+                                total_treasures_created += est_mv
+                            if best_ans.ast_counter_tokens_per_mv:
+                                _add_tokens(est_mv, frozenset(), frozenset({"thopter", "artifact_token"}))
                             disruptions_used += 1
                             stopped = True
                         else:
