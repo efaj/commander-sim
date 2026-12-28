@@ -538,6 +538,11 @@ class CardProfile(BaseModel):
 
     # Fast mana, treasures & special lands
     ritual_net_mana: int = 0
+    ritual_mana_color: str = "C"
+    burst_mana_color: str = "C"
+    counter_grants_target_treasures: int = 0
+    counter_grants_target_bird: bool = False
+    counter_exiles_target: bool = False
     creates_treasures_on_cast: int = 0
     recurring_treasures: int = 0
     land_mana_doubler_scope: Literal[
@@ -682,6 +687,16 @@ def parse_mana_cost(mana_cost: str) -> tuple[int, int, dict[str, int], bool]:
             colored += 1
             pips[up] = pips.get(up, 0) + 1
     return generic, colored, pips, has_x
+
+
+def _derive_add_color(p_mana: set[str] | frozenset[str], low_txt: str) -> str:
+    """Derive a single floating-mana bucket ('W'|'U'|'B'|'R'|'G'|'C'|'ANY') for rituals/burst rocks."""
+    if "any color" in low_txt or len(set(p_mana) - {"C"}) > 1:
+        return "ANY"
+    colored = [c for c in ("W", "U", "B", "R", "G") if c in p_mana]
+    if len(colored) == 1:
+        return colored[0]
+    return "C"
 
 
 def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardProfile:
@@ -955,6 +970,18 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         is_instant_or_sorcery
         and "bargain" in oracle_low
         and "mana value is 4 or less" in oracle_low
+    )
+    _ctr_tr_m = re.search(r"its controller creates (\w+) treasure token", oracle_low)
+    counter_grants_target_treasures = (
+        {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3}.get(_ctr_tr_m.group(1), 0)
+        if _ctr_tr_m
+        else 0
+    )
+    counter_grants_target_bird = "its controller creates a 2/2 blue bird" in oracle_low
+    counter_exiles_target = (
+        "exile target spell" in oracle_low
+        or "exile any number of target spells" in oracle_low
+        or "if that spell is countered this way, exile it" in oracle_low
     )
     if "Artifact" in front_type and not is_creature:
         if "doesn't untap during your untap step" in oracle_low and "{t}: add" in oracle_low:
@@ -3843,6 +3870,11 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         has_cascade=has_cascade,
         discover_limit=discover_limit,
         ritual_net_mana=ritual_net_mana,
+        ritual_mana_color=_derive_add_color(produced, oracle_low) if ritual_net_mana > 0 else "C",
+        burst_mana_color=_derive_add_color(produced, oracle_low) if rock_burst_mana > 0 else "C",
+        counter_grants_target_treasures=counter_grants_target_treasures,
+        counter_grants_target_bird=counter_grants_target_bird,
+        counter_exiles_target=counter_exiles_target,
         creates_treasures_on_cast=creates_treasures_on_cast,
         recurring_treasures=recurring_treasures,
         land_mana_doubler_scope=land_mana_doubler_scope,
