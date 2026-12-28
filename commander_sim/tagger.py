@@ -398,7 +398,22 @@ class CardProfile(BaseModel):
     auto_counter_per_turn: bool = False
     copies_own_spells: bool = False
     opp_cast_restriction_stax: bool = False
+    blocks_even_mv_spells: bool = False
+    has_chosen_type_protection: bool = False
     has_intrinsic_self_protection: bool = False
+    free_pitch_requires_card: bool = False
+    free_pitch_off_turn_only: bool = False
+    free_trap_zero_cost: bool = False
+    phyrexian_free_life_cost: int = 0
+    channel_bounce_creature_cost: int = 0
+    channel_destroy_art_ench_cost: int = 0
+    is_bounce_removal: bool = False
+    is_exile_removal: bool = False
+    is_creature_theft_etb: bool = False
+    tucks_from_hand_to_top: int = 0
+    is_wheel_draw: bool = False
+    exile_heals_power: bool = False
+    is_burden_draw_ring: bool = False
     is_parasitic_draw: bool = False
     is_parasitic_treasure: bool = False
     is_ad_nauseam: bool = False
@@ -2056,10 +2071,13 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         "whenever you cast" in oracle_low
         and "copy that spell" in oracle_low
     )
-    opp_cast_restriction_stax = (not is_instant_or_sorcery and not is_land) and (
+    blocks_even_mv_spells = (not is_instant_or_sorcery and not is_land) and (
         "can't cast spells with even mana values" in oracle_low
-        or "protection from the chosen card type" in oracle_low
     )
+    has_chosen_type_protection = (not is_instant_or_sorcery and not is_land) and (
+        "protection from the chosen card type" in oracle_low
+    )
+    opp_cast_restriction_stax = blocks_even_mv_spells
     ward_cost = 0
     ward_mana_m = re.search(r"\bward\s*((?:\{[^}]+\})+)", oracle_low)
     if ward_mana_m:
@@ -2072,13 +2090,80 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         re.search(r"discard\b[^:\n]*:\s*exile\b[^\n]*\breturn it to the battlefield", oracle_low)
     )
     has_intrinsic_self_protection = (not is_instant_or_sorcery and not is_land) and (
-        opp_cast_restriction_stax
+        has_chosen_type_protection
         or "can't be targeted" in oracle_low
         or "hexproof" in keywords
         or "shroud" in keywords
         or self_blink_prot
         or ward_cost >= 3
         or ward_alt
+    )
+    free_with_commander = (
+        "if you control a commander, you may cast this spell without paying its mana cost"
+        in no_reminder_oracle
+    )
+    free_pitch_requires_card = (
+        "exile a " in no_reminder_oracle
+        and " card from your hand rather than pay" in no_reminder_oracle
+    )
+    free_pitch_off_turn_only = (
+        free_pitch_requires_card and "if it's not your turn" in no_reminder_oracle
+    )
+    free_trap_zero_cost = (
+        "if an opponent cast three or more spells this turn, you may pay {0}"
+        in no_reminder_oracle
+    )
+    phyr_syms = re.findall(r"\{[wubrg]/p\}", (mana_cost or "").lower())
+    phyrexian_free_life_cost = (
+        2 * len(phyr_syms)
+        if phyr_syms and len(phyr_syms) == len(re.findall(r"\{[^}]+\}", mana_cost or ""))
+        else 0
+    )
+    channel_bounce_creature_cost = 0
+    channel_destroy_art_ench_cost = 0
+    m_ch_b = re.search(
+        r"channel\s*[—\-]\s*((?:\{[^}]+\})+)\s*,\s*discard[^:]*:\s*return target[^\n.]*creature[^\n.]*to its owner's hand",
+        no_reminder_oracle,
+    )
+    if m_ch_b:
+        g_cb, c_cb, _, _ = parse_mana_cost(m_ch_b.group(1))
+        channel_bounce_creature_cost = g_cb + c_cb
+    m_ch_d = re.search(
+        r"channel\s*[—\-]\s*((?:\{[^}]+\})+)\s*,\s*discard[^:]*:\s*destroy target[^\n.]*(?:artifact|enchantment)",
+        no_reminder_oracle,
+    )
+    if m_ch_d:
+        g_cd, c_cd, _, _ = parse_mana_cost(m_ch_d.group(1))
+        channel_destroy_art_ench_cost = g_cd + c_cd
+    is_bounce_removal = (
+        interaction_kind == "spot_removal"
+        and "return target" in no_reminder_oracle
+        and "to its owner's hand" in no_reminder_oracle
+    )
+    is_exile_removal = (
+        interaction_kind == "spot_removal"
+        and "exile target" in no_reminder_oracle
+    )
+    is_creature_theft_etb = (
+        is_creature
+        and "exchange control of this creature and" in no_reminder_oracle
+    )
+    tucks_from_hand_to_top = (
+        2
+        if "draw three cards, then put two cards from your hand on top of your library"
+        in no_reminder_oracle
+        else 0
+    )
+    is_wheel_draw = (
+        "each player discards their hand, then draws" in no_reminder_oracle
+    )
+    exile_heals_power = (
+        is_exile_removal and "gains life equal to its power" in no_reminder_oracle
+    )
+    is_burden_draw_ring = (
+        ("artifact" in front_type.lower())
+        and "burden counter" in no_reminder_oracle
+        and "{t}:" in no_reminder_oracle
     )
 
     is_parasitic_draw = (not is_instant_or_sorcery and not is_land) and (
@@ -3481,7 +3566,22 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         auto_counter_per_turn=auto_counter_per_turn,
         copies_own_spells=copies_own_spells,
         opp_cast_restriction_stax=opp_cast_restriction_stax,
+        blocks_even_mv_spells=blocks_even_mv_spells,
+        has_chosen_type_protection=has_chosen_type_protection,
         has_intrinsic_self_protection=has_intrinsic_self_protection,
+        free_pitch_requires_card=free_pitch_requires_card,
+        free_pitch_off_turn_only=free_pitch_off_turn_only,
+        free_trap_zero_cost=free_trap_zero_cost,
+        phyrexian_free_life_cost=phyrexian_free_life_cost,
+        channel_bounce_creature_cost=channel_bounce_creature_cost,
+        channel_destroy_art_ench_cost=channel_destroy_art_ench_cost,
+        is_bounce_removal=is_bounce_removal,
+        is_exile_removal=is_exile_removal,
+        is_creature_theft_etb=is_creature_theft_etb,
+        tucks_from_hand_to_top=tucks_from_hand_to_top,
+        is_wheel_draw=is_wheel_draw,
+        exile_heals_power=exile_heals_power,
+        is_burden_draw_ring=is_burden_draw_ring,
         is_parasitic_draw=is_parasitic_draw,
         is_parasitic_treasure=is_parasitic_treasure,
         is_ad_nauseam=is_ad_nauseam,
