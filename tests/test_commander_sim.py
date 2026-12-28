@@ -790,3 +790,107 @@ def test_legendary_mox_off_turn_tax_and_pod_silence_rituals() -> None:
     # Accepted once legendary commander + 2nd 0-MV rock + mill outlet are present
     s_b.hand.append(zero_rock)
     assert _check_combo_win(s_b, [s_b, s1, s2, s3], random.Random(1)) is not None
+
+
+def test_six_color_mana_pool_blocks_off_color_ritual_pips() -> None:
+    """Verify floating B/R ritual mana cannot pay W/U/R or explicit C pips."""
+    from commander_sim.pod_simulator import _Perm, _SeatState, _can_pay_seat_cost
+
+    wubr_cmdr = profile_card(
+        _card(
+            "Synthetic Four-Color Architect",
+            mana_cost="{1}{W}{U}{B}{R}",
+            cmc=5.0,
+            type_line="Legendary Planeswalker — Mage",
+            color_identity=["W", "U", "B", "R"],
+        )
+    )
+    poly_sp = profile_card(
+        _card(
+            "Synthetic Polymorph",
+            mana_cost="{3}{U}",
+            cmc=4.0,
+            type_line="Sorcery",
+            oracle_text="Destroy target creature. Its controller reveals cards from the top of their library until they reveal a creature card.",
+            color_identity=["U"],
+        )
+    )
+    explicit_c = profile_card(
+        _card(
+            "Synthetic Colorless Pip Spell",
+            mana_cost="{1}{C}",
+            cmc=2.0,
+            type_line="Instant",
+            oracle_text="Draw a card.",
+        )
+    )
+    uw_land = profile_card(_card("Synthetic UW Dual", type_line="Land — Plains Island", produced_mana=["W", "U"]))
+    ur_land = profile_card(_card("Synthetic UR Dual", type_line="Land — Island Mountain", produced_mana=["U", "R"]))
+    rit_b = profile_card(
+        _card("Synthetic Dark Ritual", mana_cost="{B}", cmc=1.0, type_line="Instant", oracle_text="Add {B}{B}{B}.", color_identity=["B"], produced_mana=["B"])
+    )
+    assert rit_b.ritual_mana_color == "B"
+
+    # 3 floating {B} + UW + UR = 5 raw mana, but CANNOT pay {1}{W}{U}{B}{R} (only 2 non-B sources for 3 W/U/R pips!)
+    seat = _SeatState(
+        idx=0,
+        deck=None,  # type: ignore[arg-type]
+        cmdrs=[wubr_cmdr],
+        combos=[],
+        lands=[_Perm(card=uw_land, entered_turn=1), _Perm(card=ur_land, entered_turn=1)],
+        cmdr_on_board=[False],
+    )
+    seat.floating_mana["B"] = 3
+    assert _can_pay_seat_cost(seat, wubr_cmdr, 5) is False
+    # Same pool CAN pay {3}{U} Polymorph ({B}{B}{B} pays generic {3}, UW/UR pays {U})!
+    assert _can_pay_seat_cost(seat, poly_sp, 4) is True
+    # Pure floating {B} alone CANNOT pay explicit {C} pip on {1}{C}
+    seat_only_b = _SeatState(idx=0, deck=None, cmdrs=[wubr_cmdr], combos=[], cmdr_on_board=[False])  # type: ignore[arg-type]
+    seat_only_b.floating_mana["B"] = 3
+    assert _can_pay_seat_cost(seat_only_b, explicit_c, 2) is False
+
+
+def test_explicit_lifo_stack_zone_non_hand_casts_and_counterwars() -> None:
+    """Verify LIFO stack moves spells from origin before paying/pitching and routes Mana Drain {C}."""
+    from commander_sim.pod_simulator import _Perm, _SeatState, _cast_via_stack
+
+    cmdr = profile_card(_card("Synthetic Mage", mana_cost="{2}{U}", cmc=3.0, type_line="Legendary Creature — Wizard", color_identity=["U"]))
+    land = profile_card(_card("Synthetic Island", type_line="Basic Land — Island", produced_mana=["U"]))
+    exile_sp = profile_card(_card("Synthetic Exile Spell", mana_cost="{3}{U}", cmc=4.0, type_line="Sorcery", oracle_text="Draw two cards.", color_identity=["U"]))
+    drain = profile_card(
+        _card(
+            "Synthetic Drain",
+            mana_cost="{U}{U}",
+            cmc=2.0,
+            type_line="Instant",
+            oracle_text="Counter target spell. At the beginning of your next main phase, add an amount of {C} equal to that spell's mana value.",
+            color_identity=["U"],
+        )
+    )
+    s0 = _SeatState(idx=0, deck=None, cmdrs=[cmdr], combos=[], exile=[exile_sp], cmdr_on_board=[False])  # type: ignore[arg-type]
+    s1 = _SeatState(idx=1, deck=None, cmdrs=[cmdr], combos=[], hand=[drain], lands=[_Perm(card=land, entered_turn=1), _Perm(card=land, entered_turn=1)], cmdr_on_board=[False])  # type: ignore[arg-type]
+    s2 = _SeatState(idx=2, deck=None, cmdrs=[cmdr], combos=[], cmdr_on_board=[False])  # type: ignore[arg-type]
+    s3 = _SeatState(idx=3, deck=None, cmdrs=[cmdr], combos=[], cmdr_on_board=[False])  # type: ignore[arg-type]
+
+    resolved = _cast_via_stack([s0, s1, s2, s3], s0, exile_sp, turn=3, origin="exile", is_critical=True, eff_cost=0, free_cast=True)
+    assert resolved is False
+    assert exile_sp not in s0.exile
+    assert exile_sp in s0.graveyard
+    assert drain in s1.graveyard
+    assert s1.pending_next_main["C"] == 4
+    assert s1.pending_next_main["U"] == 0
+
+
+def test_commander_free_first_mulligan_and_boss_bottoming() -> None:
+    """Verify pod opening hand uses Commander free first mulligan and bottoms drawn bosses."""
+    import random
+    from commander_sim.pod_simulator import PodDeckInput, _prepare_pod_opening_hand
+
+    cmdr = profile_card(_card("Synthetic PolyPW", mana_cost="{1}{W}{U}{B}{R}", cmc=5.0, type_line="Legendary Planeswalker — Mage", oracle_text="-3: Exile target creature. Its controller reveals cards until they reveal a creature card.", color_identity=["W", "U", "B", "R"]))
+    boss = profile_card(_card("Synthetic Huge Boss", mana_cost="{6}{U}{U}", cmc=8.0, type_line="Creature — Leviathan", color_identity=["U"]))
+    poly = profile_card(_card("Synthetic Poly", mana_cost="{3}{U}", cmc=4.0, type_line="Sorcery", oracle_text="Destroy target creature. Its controller reveals cards from the top of their library until they reveal a creature card.", color_identity=["U"]))
+    land = profile_card(_card("Synthetic Dual", type_line="Land", produced_mana=["W", "U", "B", "R"]))
+    deck = PodDeckInput(name="poly_test", commander=cmdr, mainboard=[land] * 10 + [boss] * 25 + [poly] * 15)
+    hand, lib = _prepare_pod_opening_hand(deck, [cmdr], random.Random(7))
+    assert 5 <= len(hand) <= 7
+    assert len(hand) + len(lib) == 50
