@@ -227,10 +227,17 @@ class SimulationReport(BaseModel):
     pct_wincon_ready_by_t4: float = 0.0
     pct_wincon_ready_by_t6: float
     pct_wincon_ready_by_t8: float = 0.0
+    pct_wincon_ready_by_t10: float = 0.0
     pct_survived_by_t4: float = 100.0
     pct_survived_by_t6: float = 100.0
     pct_win_before_loss_by_t6: float = 0.0
     pct_win_before_loss_by_t8: float = 0.0
+    pct_win_before_loss_by_t10: float = 0.0
+    mean_total_opp_life_t6: float = 120.0
+    mean_total_opp_life_t8: float = 120.0
+    mean_opponents_eliminated_t6: float = 0.0
+    mean_opponents_eliminated_t8: float = 0.0
+    pct_self_loss: float = 0.0
     mean_disruptions_by_t6: float = 0.0
     mean_life_t6: float = 40.0
     mean_basic_fails_to_find: float
@@ -483,6 +490,7 @@ class _CompiledCombo:
     named_keys: frozenset[str]
     extra_required_cards: int
     extra_mana_needed: int
+    produces: tuple[str, ...] = ()
 
 
 def _compile_combos(combos: list[ComboLine] | None) -> list[_CompiledCombo] | None:
@@ -504,6 +512,7 @@ def _compile_combos(combos: list[ComboLine] | None) -> list[_CompiledCombo] | No
                 named_keys=frozenset(p.name_cf for p in pieces),
                 extra_required_cards=cl.extra_required_cards,
                 extra_mana_needed=cl.extra_mana_needed,
+                produces=tuple(p.lower() for p in (cl.produces or ())),
             )
         )
     return compiled
@@ -1388,10 +1397,17 @@ def simulate_deck(
     wincon_ready_t4 = 0
     wincon_ready_t6 = 0
     wincon_ready_t8 = 0
+    wincon_ready_t10 = 0
     survived_by_t4 = 0
     survived_by_t6 = 0
     win_before_loss_t6 = 0
     win_before_loss_t8 = 0
+    win_before_loss_t10 = 0
+    self_losses = 0
+    total_opp_life_t6_all: list[int] = []
+    total_opp_life_t8_all: list[int] = []
+    opps_elim_t6_all: list[int] = []
+    opps_elim_t8_all: list[int] = []
     disruptions_t6_all: list[int] = []
     life_t6_all: list[int] = []
     mana_screw_t4 = 0
@@ -1524,6 +1540,17 @@ def simulate_deck(
         mobilize_tokens_this_turn = 0
         attack_charge_mana_this_turn = 0
         opp_hands: list[int] = [7, 7, 7]
+        opp_life: list[int] = [40, 40, 40]
+        opp_cmdr_dmg: list[int] = [0, 0, 0]
+        opp_blockers: list[int] = [0, 0, 0]
+        opp_flying_blockers: list[int] = [0, 0, 0]
+        opp_tapped_new_blockers: list[int] = [0, 0, 0]
+        bounce_lock_active = False
+        wiped_opp_board_this_turn = False
+        team_trample_this_turn = False
+        spells_cast_this_turn = 0
+        self_loss_run = False
+        alt_win_fulfilled = False
         auto_counter_used_turn: dict[int, int] = {}
         copy_spell_used_turn: dict[int, int] = {}
         token_entries: list[tuple[frozenset[str], frozenset[str]]] = []
@@ -1542,6 +1569,11 @@ def simulate_deck(
         wincon_achieved_t4 = False
         wincon_achieved_t6 = False
         wincon_achieved_t8 = False
+        wincon_achieved_t10 = False
+        total_opp_life_at_t6 = 120
+        total_opp_life_at_t8 = 120
+        opps_elim_at_t6 = 0
+        opps_elim_at_t8 = 0
         combo_assembled = False
         won_turn: int | None = None
         died_turn: int | None = None
@@ -1681,14 +1713,53 @@ def simulate_deck(
             if left_gy_from_mill:
                 _on_cards_leave_gy(left_gy_from_mill)
 
-        def _draw(count: int, *, is_natural_draw_step: bool = False) -> None:
-            nonlocal cards_seen
+        def _deal_each_opp_damage(amt: int) -> None:
+            if amt <= 0:
+                return
+            for oi in range(3):
+                if opp_life[oi] > 0:
+                    opp_life[oi] = max(0, opp_life[oi] - amt)
+                    if opp_life[oi] == 0:
+                        opp_hands[oi] = 0
+                        opp_blockers[oi] = 0
+                        opp_flying_blockers[oi] = 0
+
+        def _deal_single_opp_damage(oi: int, amt: int, *, is_cmdr: bool = False) -> None:
+            nonlocal commander_damage_dealt
+            if amt <= 0 or opp_life[oi] <= 0:
+                return
+            opp_life[oi] = max(0, opp_life[oi] - amt)
+            if is_cmdr:
+                opp_cmdr_dmg[oi] += amt
+                commander_damage_dealt += amt
+            if opp_life[oi] == 0 or opp_cmdr_dmg[oi] >= 21:
+                opp_life[oi] = 0
+                opp_hands[oi] = 0
+                opp_blockers[oi] = 0
+                opp_flying_blockers[oi] = 0
+
+        def _draw(
+            count: int,
+            *,
+            is_natural_draw_step: bool = False,
+            mandatory: bool | None = None,
+        ) -> None:
+            nonlocal cards_seen, died_turn, self_loss_run
             if count <= 0:
                 return
+            is_mand = is_natural_draw_step if mandatory is None else mandatory
             eff_count = count
             if not is_natural_draw_step:
                 d_mult = max([p.ast_draw_multiplier for p in _active_permanents()] or [1])
                 eff_count = min(14, count * min(3, d_mult))
+            if is_mand and eff_count > len(library):
+                while library:
+                    hand.append(library.popleft())
+                    cards_seen += 1
+                if died_turn is None and won_turn is None:
+                    died_turn = turn
+                    self_loss_run = True
+                return
             for _ in range(min(eff_count, len(library))):
                 hand.append(library.popleft())
                 cards_seen += 1
@@ -1732,11 +1803,15 @@ def simulate_deck(
             etb_ping = sum(p.ast_etb_ping for p in _active_permanents() if p.ast_etb_ping > 0)
             dmg_mult = min(3, max([p.ast_damage_multiplier for p in _active_permanents()] or [1]))
             if etb_ping > 0:
-                cumulative_drain += etb_ping * eff_n * dmg_mult
+                dmg = etb_ping * eff_n * dmg_mult
+                cumulative_drain += dmg
+                _deal_each_opp_damage(dmg)
             if "artifact_token" in sset:
                 art_ping = sum(p.ast_artifact_etb_ping for p in _active_permanents() if p.ast_artifact_etb_ping > 0)
                 if art_ping > 0:
-                    cumulative_drain += art_ping * eff_n * dmg_mult
+                    dmg_a = art_ping * eff_n * dmg_mult
+                    cumulative_drain += dmg_a
+                    _deal_each_opp_damage(dmg_a)
             if any(p.lifegain_on_creature_etb for p in _active_permanents()):
                 lg_amt = eff_p * eff_n
                 life_total += lg_amt
@@ -3304,7 +3379,8 @@ def simulate_deck(
                 cards_seen += 1
 
         def _on_spell_cast(card: Any, *, is_inst_sorc: bool) -> None:
-            nonlocal treasure_count, total_treasures_created, cards_seen, mana_left, cumulative_drain
+            nonlocal treasure_count, total_treasures_created, cards_seen, mana_left, cumulative_drain, spells_cast_this_turn, life_total
+            spells_cast_this_turn += 1
             sources = list(battlefield) + [
                 cm for idx, cm in enumerate(cmdrs) if cmdr_on_board[idx] or cm.has_eminence
             ]
@@ -3318,7 +3394,31 @@ def simulate_deck(
                 if src.ast_spell_cast_ping > 0 and (
                     is_inst_sorc or (src.ast_spell_cast_ping_noncreature and not card.is_creature)
                 ):
-                    cumulative_drain += src.ast_spell_cast_ping * cast_mult * dmg_mult
+                    p_dmg = src.ast_spell_cast_ping * cast_mult * dmg_mult
+                    cumulative_drain += p_dmg
+                    _deal_each_opp_damage(p_dmg)
+                if src.is_storm_lifegain_reservoir and (
+                    src in battlefield or any(cmdr_on_board[i] and cmdrs[i] is src for i in range(len(cmdrs)))
+                ):
+                    life_total += spells_cast_this_turn
+                    _trigger_lifegain(spells_cast_this_turn)
+                    while life_total > 50 and any(hp > 0 for hp in opp_life):
+                        target_oi = max((oi for oi in range(3) if opp_life[oi] > 0), key=lambda oi: opp_life[oi])
+                        life_total -= 50
+                        _deal_single_opp_damage(target_oi, 50)
+                        cumulative_drain += 50
+                if (
+                    src.has_extort
+                    and mana_left >= 1
+                    and any(hp > 0 for hp in opp_life)
+                    and (src in battlefield or any(cmdr_on_board[i] and cmdrs[i] is src for i in range(len(cmdrs))))
+                ):
+                    alive_cnt = sum(1 for hp in opp_life if hp > 0)
+                    mana_left -= 1
+                    _deal_each_opp_damage(1)
+                    cumulative_drain += 1
+                    life_total += alive_cnt
+                    _trigger_lifegain(alive_cnt)
                 if src.flicker_on_noncreature_cast and not card.is_creature:
                     rock_tgts = [
                         p
@@ -4793,6 +4893,139 @@ def simulate_deck(
                                                 break
                     if assembled_this_step:
                         made_progress = True
+                        # Resource-aware combo conversion: check whether assembled loop actually kills [40, 40, 40] -> [0, 0, 0]
+                        all_bf_cmdrs = [*battlefield, *[cm for i, cm in enumerate(cmdrs) if cmdr_on_board[i]]]
+                        all_known = [*all_bf_cmdrs, *hand]
+                        has_bouncer = any(p.bounces_perm_on_spell_cast for p in all_bf_cmdrs)
+                        combo_prods: set[str] = set()
+                        if compiled_combos is not None:
+                            for cl_c in compiled_combos:
+                                if all(
+                                    any(p.name_cf == pc.name_cf for p in all_bf_cmdrs)
+                                    for pc in cl_c.pieces
+                                    if "B" in pc.zones
+                                ):
+                                    combo_prods.update(cl_c.produces)
+                        direct_win = any(
+                            any(k in pr for k in ("win the game", "damage", "lifeloss", "lose life"))
+                            or ("mill" in pr and "self-mill" not in pr)
+                            for pr in combo_prods
+                        )
+                        if not direct_win and compiled_combos is None:
+                            b_tags = {t for p in all_bf_cmdrs for t in p.combo_tags}
+                            if ("thoracle" in b_tags and "library_exile" in b_tags) or (
+                                "magecraft_drain" in b_tags and "chain_of_smog" in b_tags
+                            ) or ("heliod_lifegain" in b_tags and "walking_ballista" in b_tags) or (
+                                "exquisite_blood" in b_tags and "sanguine_bond" in b_tags
+                            ):
+                                direct_win = True
+                        if direct_win:
+                            opp_life[:] = [0, 0, 0]
+                            opp_hands[:] = [0, 0, 0]
+                            opp_blockers[:] = [0, 0, 0]
+                            opp_flying_blockers[:] = [0, 0, 0]
+                        else:
+                            inf_turns = any("infinite turns" in pr or "near-infinite turns" in pr for pr in combo_prods)
+                            inf_colorless = any("infinite colorless mana" in pr or "near-infinite colorless mana" in pr for pr in combo_prods) or has_bouncer
+                            inf_colored = any(
+                                (
+                                    "infinite colored mana" in pr
+                                    or "near-infinite colored mana" in pr
+                                    or (
+                                        "mana" in pr
+                                        and "infinite" in pr
+                                        and "colorless" not in pr
+                                    )
+                                )
+                                for pr in combo_prods
+                            )
+                            inf_storm = any("storm count" in pr for pr in combo_prods) or has_bouncer
+                            inf_draw = any("infinite card draw" in pr for pr in combo_prods)
+                            inf_all_draw = any("infinite card draw for all players" in pr for pr in combo_prods)
+                            inf_tokens = any("infinite creature tokens" in pr for pr in combo_prods)
+                            inf_etb = any("infinite creature etb" in pr or "infinite artifact etb" in pr or "infinite death triggers" in pr for pr in combo_prods)
+                            painless_colored_rock = any(
+                                p.is_artifact and not p.is_land and p.colored_mana_self_damage == 0 and bool(p.produced_mana) and any(c in ("W", "U", "B", "R", "G") for c in p.produced_mana)
+                                for p in all_known
+                            )
+                            pain_colored_rock = any(
+                                p.is_artifact and not p.is_land and p.colored_mana_self_damage > 0 and bool(p.produced_mana)
+                                for p in all_known
+                            )
+                            if inf_colorless and has_bouncer and painless_colored_rock:
+                                inf_colored = True
+                            has_kinnan_flip = any(p.activated_look_top_creature_cost > 0 for p in all_bf_cmdrs) and (inf_colorless or inf_colored)
+                            if has_kinnan_flip and any(
+                                p.activated_sink_cost > 0 or p.bounces_perm_on_spell_cast
+                                for p in [*all_bf_cmdrs, *library]
+                            ):
+                                inf_draw = True
+                            if inf_turns:
+                                # Extra turns kill if board power / drain can finish within library size
+                                if len(library) >= 3:
+                                    opp_life[:] = [0, 0, 0]
+                            elif inf_all_draw and any(p.opp_draw_ping_damage > 0 for p in [*all_known, *library]):
+                                opp_life[:] = [0, 0, 0]
+                                opp_hands[:] = [0, 0, 0]
+                                opp_blockers[:] = [0, 0, 0]
+                                opp_flying_blockers[:] = [0, 0, 0]
+                            elif inf_tokens:
+                                if any(p.grants_team_haste_until_eot or p.tokens_have_haste for p in all_known):
+                                    opp_life[:] = [0, 0, 0]
+                                else:
+                                    _add_tokens(60, power=1)
+                            else:
+                                immediate_outlet = (
+                                    (inf_storm and any(p.is_storm_lifegain_reservoir for p in all_known))
+                                    or (inf_storm and any(p.is_perm_etb_opp_mill for p in all_known))
+                                    or (has_bouncer and inf_colorless and any(p.is_tap_opp_mill_artifact for p in all_known))
+                                    or (inf_storm and any(p.is_storm_opp_mill for p in all_known))
+                                    or (inf_storm and (inf_colored or pain_colored_rock) and any(p.has_extort for p in all_known))
+                                    or (inf_storm and any(p.ast_spell_cast_ping > 0 for p in all_known))
+                                    or (inf_etb and any(p.ast_etb_ping > 0 or p.ast_artifact_etb_ping > 0 or p.dies_drain > 0 or p.ast_dies_drain > 0 for p in all_known))
+                                )
+                                full_lib_access = inf_draw or (
+                                    any(p.activated_sink_cost > 0 for p in all_bf_cmdrs) and (inf_colorless or inf_colored)
+                                ) or (
+                                    has_bouncer and inf_colored and any(p.pw_plus_draw > 0 or p.etb_draw > 0 for p in all_bf_cmdrs)
+                                )
+                                if immediate_outlet:
+                                    opp_life[:] = [0, 0, 0]
+                                    opp_hands[:] = [0, 0, 0]
+                                    opp_blockers[:] = [0, 0, 0]
+                                    opp_flying_blockers[:] = [0, 0, 0]
+                                elif full_lib_access:
+                                    lib_and_gy = [*all_known, *library, *graveyard]
+                                    has_deck_outlet = (
+                                        any(p.is_storm_lifegain_reservoir for p in lib_and_gy)
+                                        or any(p.is_perm_etb_opp_mill for p in lib_and_gy)
+                                        or (has_bouncer and any(p.is_tap_opp_mill_artifact for p in lib_and_gy))
+                                        or any(p.is_storm_opp_mill for p in lib_and_gy)
+                                        or (inf_colored and any(p.is_x_target_draw_shuffle for p in lib_and_gy))
+                                        or (has_bouncer and inf_colored and any(p.returns_inst_sorc_from_gy for p in lib_and_gy) and any(p.steals_opp_library_card for p in lib_and_gy))
+                                        or ((inf_colored or pain_colored_rock) and any(p.has_extort for p in lib_and_gy))
+                                        or any(p.ast_spell_cast_ping > 0 for p in lib_and_gy)
+                                        or (inf_colored and any(p.x_damage_each_opp_mult > 0 or p.is_x_team_overrun for p in lib_and_gy))
+                                        or (
+                                            has_bouncer
+                                            and inf_colored
+                                            and any(p.returns_inst_sorc_from_gy for p in lib_and_gy)
+                                            and any(p.tokens_have_haste or p.grants_team_haste_until_eot for p in lib_and_gy)
+                                        )
+                                    )
+                                    if has_deck_outlet:
+                                        opp_life[:] = [0, 0, 0]
+                                        opp_hands[:] = [0, 0, 0]
+                                        opp_blockers[:] = [0, 0, 0]
+                                        opp_flying_blockers[:] = [0, 0, 0]
+                                    elif has_bouncer:
+                                        bounce_lock_active = True
+                                        opp_blockers[:] = [0, 0, 0]
+                                        opp_flying_blockers[:] = [0, 0, 0]
+                                elif has_bouncer:
+                                    bounce_lock_active = True
+                                    opp_blockers[:] = [0, 0, 0]
+                                    opp_flying_blockers[:] = [0, 0, 0]
                         continue
 
                 def _hold_burst_rock(card: CardProfile) -> bool:
@@ -6482,60 +6715,41 @@ def simulate_deck(
                 return raw_total
 
             def _is_win_ready_now(b_pow: int) -> bool:
-                if combo_assembled:
-                    return True
-                other_bodies = (
-                    sum(1 for b in battlefield if b.is_creature and b.sac_creature_tutor_cost_life == 0)
-                    + sum(1 for i, on in enumerate(cmdr_on_board) if on and cmdrs[i].is_creature)
-                    + tokens_count
-                )
-                has_sac_tutor_win = (
-                    any(b.sac_creature_tutor_cost_life > 0 for b in battlefield)
-                    and other_bodies >= 2
-                    and life_total > 8
-                )
-                inst_sorc_disc = _cost_reductions_map().get("instant_sorcery", 0)
-                has_perm_wincon = (
-                    any(
-                        b.is_wincon
-                        and (
-                            b.is_topdeck_engine
-                            or (b.cmc >= 6 and not b.is_boss_creature and not b.is_boss_planeswalker)
-                        )
-                        for b in battlefield
-                    )
-                    or (
-                        any((b.voltron_buff > 0 or b.ast_voltron_buff > 0) and b.is_wincon for b in battlefield)
-                        and any(cmdr_on_board)
-                        and (_available_mana_for_turn() + treasure_count) >= 8
-                    )
-                    or any(
-                        cmdr_on_board[i] and cmdr_transformed[i] and cmdrs[i].has_backface_wincon
-                        for i in range(len(cmdrs))
-                    )
-                )
-                has_x_kill = any(
-                    c.has_x_cost
-                    and c.is_wincon
-                    and (
-                        _available_mana_for_turn()
-                        + treasure_count
-                        + (inst_sorc_disc if c.is_instant_or_sorcery else 0)
-                    )
-                    >= 8
-                    for c in hand
-                )
-                return (
-                    has_sac_tutor_win
-                    or has_perm_wincon
-                    or has_x_kill
-                    or commander_events_by_t6 >= 4
-                    or b_pow >= 12
-                    or commander_damage_dealt >= 21
-                    or cumulative_drain >= 12
-                )
+                # Strict actual victory: all opponents eliminated or alt-win fulfilled while alive
+                if life_total <= 0 or died_turn is not None:
+                    return False
+                return all(hp <= 0 for hp in opp_life) or alt_win_fulfilled
 
             now_bp = _current_board_power()
+            # Apply real combat board penetration against alive opponents' life totals
+            if died_turn is None and won_turn is None and now_bp > 0 and any(hp > 0 for hp in opp_life):
+                unblockable_team = (
+                    bounce_lock_active
+                    or wiped_opp_board_this_turn
+                    or any(p.grants_team_unblockable for p in _active_permanents())
+                )
+                half_block = any(p.halves_opp_blockers for p in _active_permanents())
+                team_trample = team_trample_this_turn or any(p.is_anthem_finisher for p in _active_permanents())
+                eff_atk_dmg = 0
+                if unblockable_team:
+                    eff_atk_dmg = now_bp
+                else:
+                    total_blockers = sum(
+                        (opp_blockers[oi] + opp_flying_blockers[oi]) // (2 if half_block else 1)
+                        for oi in range(3)
+                        if opp_life[oi] > 0
+                    )
+                    if team_trample:
+                        eff_atk_dmg = max(0, now_bp - total_blockers * 2)
+                    else:
+                        eff_atk_dmg = max(0, now_bp - total_blockers * 3)
+                rem_dmg = eff_atk_dmg
+                for oi in sorted((i for i in range(3) if opp_life[i] > 0), key=lambda i: opp_life[i]):
+                    if rem_dmg <= 0:
+                        break
+                    hit = min(opp_life[oi], rem_dmg)
+                    _deal_single_opp_damage(oi, hit)
+                    rem_dmg -= hit
             if won_turn is None and died_turn is None and life_total > 0 and _is_win_ready_now(now_bp):
                 won_turn = turn
 
@@ -6546,7 +6760,7 @@ def simulate_deck(
                     graveyard.append(perm)
                     continue
                 if perm.end_step_draw > 0:
-                    _draw(perm.end_step_draw)
+                    _draw(perm.end_step_draw, mandatory=perm.has_mandatory_end_step_draw)
                 if perm.end_step_lifegain_token_power > 0 and life_gained_this_turn > 0:
                     _add_tokens(
                         1,
@@ -6585,7 +6799,7 @@ def simulate_deck(
             for i, cm in enumerate(cmdrs):
                 if cmdr_on_board[i]:
                     if cm.end_step_draw > 0:
-                        _draw(cm.end_step_draw)
+                        _draw(cm.end_step_draw, mandatory=cm.has_mandatory_end_step_draw)
                     if cm.pay_life_end_step_draw and life_total > 12 and len(hand) < 7:
                         n_necro = min(5, 7 - len(hand), life_total - 10)
                         if n_necro > 0:
@@ -6613,9 +6827,26 @@ def simulate_deck(
                 p.ast_opp_discard_each >= 7 and p.ast_opp_discard_trigger == "end_step"
                 for p in _active_permanents()
             )
+            has_opp_enter_tapped = any(p.opponents_creatures_enter_tapped for p in _active_permanents())
+            alive_opps = [i for i in range(3) if opp_life[i] > 0]
             cycle_table_cards_sum = 0
             cycle_max_single_hand = 0
-            for opp_i in range(3):
+            blocker_cap = 2 if prof.bracket >= 5 else (3 if prof.bracket == 4 else 4)
+            for opp_i in alive_opps:
+                if opp_tapped_new_blockers[opp_i] > 0:
+                    opp_blockers[opp_i] = min(blocker_cap, opp_blockers[opp_i] + opp_tapped_new_blockers[opp_i])
+                    opp_tapped_new_blockers[opp_i] = 0
+                if bounce_lock_active:
+                    opp_blockers[opp_i] = 0
+                    opp_flying_blockers[opp_i] = 0
+                elif turn >= 2 and opp_blockers[opp_i] < blocker_cap and rng.random() < (0.55 if prof.bracket <= 3 else 0.40):
+                    if has_opp_enter_tapped:
+                        opp_tapped_new_blockers[opp_i] += 1
+                    else:
+                        opp_blockers[opp_i] += 1
+                if turn >= 3 and not bounce_lock_active and opp_life[opp_i] > 1:
+                    attrition = 1 if prof.bracket <= 3 else 2
+                    opp_life[opp_i] = max(1, opp_life[opp_i] - attrition)
                 was_empty = opp_hands[opp_i] == 0
                 opp_hands[opp_i] = min(9, opp_hands[opp_i] + 1)
                 if (
@@ -6636,14 +6867,20 @@ def simulate_deck(
                 elif opp_hands[opp_i] > opp_max_hand:
                     opp_hands[opp_i] = opp_max_hand
             cycle_hand_ratio = min(1.15, (cycle_table_cards_sum / 3.0) / 21.0)
+            wiped_opp_board_this_turn = False
+            team_trample_this_turn = False
+            spells_cast_this_turn = 0
 
             # Bracket 4/5 opponent win-attempt pressure during opponent turn cycle
             if (
                 died_turn is None
                 and won_turn is None
                 and turn in prof.opp_win_prob_by_turn
+                and alive_opps
             ):
-                eff_opp_win_prob = prof.opp_win_prob_by_turn[turn] * cycle_hand_ratio
+                eff_opp_win_prob = prof.opp_win_prob_by_turn[turn] * cycle_hand_ratio * (len(alive_opps) / 3.0)
+                if bounce_lock_active:
+                    eff_opp_win_prob *= 0.15
                 if cycle_max_single_hand <= 1:
                     eff_opp_win_prob *= 0.25
                 if any(b.opp_cast_restriction_stax for b in battlefield) or any(
@@ -6971,16 +7208,27 @@ def simulate_deck(
                 disruptions_at_t6 = disruptions_used
                 life_at_t6 = max(0, life_total)
                 board_power_at_t6 = _current_board_power()
+                total_opp_life_at_t6 = sum(opp_life)
+                opps_elim_at_t6 = sum(1 for hp in opp_life if hp <= 0)
                 if _is_win_ready_now(board_power_at_t6):
                     wincon_achieved_t6 = True
             if turn == min(8, turns):
                 board_power_at_t8 = _current_board_power()
+                total_opp_life_at_t8 = sum(opp_life)
+                opps_elim_at_t8 = sum(1 for hp in opp_life if hp <= 0)
                 if (
                     wincon_achieved_t6
                     or (won_turn is not None and won_turn <= 8)
                     or _is_win_ready_now(board_power_at_t8)
                 ):
                     wincon_achieved_t8 = True
+            if turn == min(10, turns):
+                if (
+                    wincon_achieved_t8
+                    or (won_turn is not None and won_turn <= 10)
+                    or _is_win_ready_now(_current_board_power())
+                ):
+                    wincon_achieved_t10 = True
 
         commander_turns.append(commander_cast_turn if commander_cast_turn is not None else turns + 1)
         if engine_t4_ok:
@@ -6991,6 +7239,14 @@ def simulate_deck(
             wincon_ready_t6 += 1
         if wincon_achieved_t8:
             wincon_ready_t8 += 1
+        if wincon_achieved_t10:
+            wincon_ready_t10 += 1
+        if self_loss_run:
+            self_losses += 1
+        total_opp_life_t6_all.append(total_opp_life_at_t6)
+        total_opp_life_t8_all.append(total_opp_life_at_t8)
+        opps_elim_t6_all.append(opps_elim_at_t6)
+        opps_elim_t8_all.append(opps_elim_at_t8)
         if died_turn is None or died_turn > 4:
             survived_by_t4 += 1
         if died_turn is None or died_turn > 6:
@@ -7000,6 +7256,9 @@ def simulate_deck(
         end_turn = min(8, turns)
         if wincon_achieved_t8 and (died_turn is None or died_turn > end_turn or (won_turn is not None and won_turn <= died_turn)):
             win_before_loss_t8 += 1
+        end_turn_10 = min(10, turns)
+        if wincon_achieved_t10 and (died_turn is None or died_turn > end_turn_10 or (won_turn is not None and won_turn <= died_turn)):
+            win_before_loss_t10 += 1
         disruptions_t6_all.append(disruptions_at_t6)
         life_t6_all.append(life_at_t6)
         commander_events_t6_all.append(commander_events_by_t6)
@@ -7054,10 +7313,17 @@ def simulate_deck(
         pct_wincon_ready_by_t4=round(100.0 * wincon_ready_t4 / runs, 1),
         pct_wincon_ready_by_t6=round(100.0 * wincon_ready_t6 / runs, 1),
         pct_wincon_ready_by_t8=round(100.0 * wincon_ready_t8 / runs, 1),
+        pct_wincon_ready_by_t10=round(100.0 * wincon_ready_t10 / runs, 1),
         pct_survived_by_t4=round(100.0 * survived_by_t4 / runs, 1),
         pct_survived_by_t6=round(100.0 * survived_by_t6 / runs, 1),
         pct_win_before_loss_by_t6=round(100.0 * win_before_loss_t6 / runs, 1),
         pct_win_before_loss_by_t8=round(100.0 * win_before_loss_t8 / runs, 1),
+        pct_win_before_loss_by_t10=round(100.0 * win_before_loss_t10 / runs, 1),
+        mean_total_opp_life_t6=_mean(total_opp_life_t6_all),
+        mean_total_opp_life_t8=_mean(total_opp_life_t8_all),
+        mean_opponents_eliminated_t6=_mean(opps_elim_t6_all),
+        mean_opponents_eliminated_t8=_mean(opps_elim_t8_all),
+        pct_self_loss=round(100.0 * self_losses / runs, 1),
         mean_disruptions_by_t6=_mean(disruptions_t6_all),
         mean_life_t6=_mean(life_t6_all),
         mean_basic_fails_to_find=round(basic_fails_total / runs, 3),
