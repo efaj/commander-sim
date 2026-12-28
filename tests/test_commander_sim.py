@@ -606,3 +606,45 @@ def test_chosen_type_protection_combat_immunity_and_boss_tuck_recovery() -> None
     )
     assert wheel.is_wheel_draw is True
 
+
+def test_pod_pay_life_draw_digs_for_stack_interaction() -> None:
+    """Verify Pay-7-life Draw-7 permanents actually activate in pods to dig for stack interaction."""
+    from commander_sim.pod_simulator import _Perm, _SeatState, _activate_pay_life_draw
+
+    demon = profile_card(
+        _card(
+            "Synthetic Life Draw Demon",
+            mana_cost="{4}{B}{B}{B}{B}",
+            cmc=8.0,
+            type_line="Legendary Creature — Demon",
+            oracle_text="Flying, lifelink\nPay 7 life: Draw seven cards.",
+            power="7",
+            color_identity=["B"],
+        )
+    )
+    free_counter = profile_card(
+        _card(
+            "Synthetic Free Counter",
+            mana_cost="{3}{U}{U}",
+            cmc=5.0,
+            type_line="Instant",
+            oracle_text="You may pay 1 life and exile a blue card from your hand rather than pay this spell's mana cost.\nCounter target spell.",
+            color_identity=["U"],
+        )
+    )
+    from collections import deque
+
+    seat = _SeatState(
+        idx=0,
+        deck=None,  # type: ignore[arg-type]
+        cmdrs=[],
+        combos=[],
+        library=deque([free_counter] * 10),
+        hand=[],
+        battlefield=[_Perm(card=demon, entered_turn=1)],
+        life=40,
+    )
+    drawn = _activate_pay_life_draw(seat, max_activations=1, min_life_buffer=5)
+    assert drawn == 7
+    assert seat.life == 33
+    assert len(seat.hand) == 7
