@@ -2047,10 +2047,7 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         )
     )
 
-    hand_lock_stax = (not is_instant_or_sorcery and not is_land) and (
-        "maximum hand size is reduced by seven" in oracle_low
-        or "each player discards their hand" in oracle_low
-    )
+    hand_lock_stax = False
     auto_counter_per_turn = (not is_instant_or_sorcery and not is_land) and (
         "whenever an opponent casts" in oracle_low
         and "counter that spell" in oracle_low

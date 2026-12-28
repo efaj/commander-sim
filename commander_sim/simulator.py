@@ -1523,7 +1523,7 @@ def simulate_deck(
         summoning_sick_tokens = 0
         mobilize_tokens_this_turn = 0
         attack_charge_mana_this_turn = 0
-        active_hand_locks: set[int] = set()
+        opp_hands: list[int] = [7, 7, 7]
         auto_counter_used_turn: dict[int, int] = {}
         copy_spell_used_turn: dict[int, int] = {}
         token_entries: list[tuple[frozenset[str], frozenset[str]]] = []
@@ -2699,6 +2699,22 @@ def simulate_deck(
                 )
             )
 
+        def _opp_hand_ratio() -> float:
+            return min(1.15, sum(opp_hands) / 21.0)
+
+        def _spend_opp_cards(n: int = 1, *, each_opp: bool = False) -> None:
+            if n <= 0:
+                return
+            if each_opp:
+                for oi in range(3):
+                    opp_hands[oi] = max(0, opp_hands[oi] - n)
+                return
+            for _ in range(n):
+                best_i = max(range(3), key=lambda oi: opp_hands[oi])
+                if opp_hands[best_i] <= 0:
+                    break
+                opp_hands[best_i] -= 1
+
         def _maybe_remove_haymaker(perm: CardProfile) -> bool:
             if prof.unprotected_haymaker_removal_prob <= 0 or perm.cmc < 4:
                 return False
@@ -2714,8 +2730,9 @@ def simulate_deck(
                 prof.protected_haymaker_removal_prob
                 if has_prot
                 else prof.unprotected_haymaker_removal_prob
-            )
+            ) * _opp_hand_ratio()
             if perm in battlefield and rng.random() < p_rem:
+                _spend_opp_cards(1)
                 battlefield.remove(perm)
                 graveyard.append(perm)
                 summoning_sick.discard(id(perm))
@@ -2738,8 +2755,9 @@ def simulate_deck(
                     and tokens_count == 1
                     and prof.unprotected_haymaker_removal_prob > 0
                     and not _has_stack_or_board_protection()
-                    and rng.random() < (prof.unprotected_haymaker_removal_prob * 0.5)
+                    and rng.random() < (prof.unprotected_haymaker_removal_prob * 0.5 * _opp_hand_ratio())
                 ):
+                    _spend_opp_cards(1)
                     _remove_tokens(1)
                     _on_creature_dies(is_token=True)
                     return False
@@ -3374,6 +3392,14 @@ def simulate_deck(
                 graveyard.extend(hand)
                 hand.clear()
                 _draw(max(card.draw_burst, discarded_cnt))
+                has_opp_draw_lock = any(p.ast_opp_extra_draw_lock for p in _active_permanents())
+                if has_opp_draw_lock:
+                    w_draw = 1
+                elif card.draw_burst == 7:
+                    w_draw = 7
+                else:
+                    w_draw = min(7, max(discarded_cnt, max(opp_hands, default=0)))
+                opp_hands[:] = [w_draw, w_draw, w_draw]
             elif card.wheel_mode == "shuffle":
                 library.extend(hand)
                 hand.clear()
@@ -3382,6 +3408,9 @@ def simulate_deck(
                     graveyard.clear()
                 _shuffle_library()
                 _draw(max(1, card.draw_burst))
+                has_opp_draw_lock = any(p.ast_opp_extra_draw_lock for p in _active_permanents())
+                w_draw = 1 if has_opp_draw_lock else 7
+                opp_hands[:] = [w_draw, w_draw, w_draw]
             elif card.draws_commander_cmc:
                 n_cmd = max(1, max(int(cm.cmc) for cm in cmdrs))
                 life_total -= n_cmd * (1 + copies)
@@ -5354,8 +5383,10 @@ def simulate_deck(
                         if not use_cheat:
                             cmdr_casts[idx] += 1
 
-                        p_cast_disrupt = prof.cmdr_cast_disrupt_prob * _cmdr_threat_mult(cm)
+                        p_cast_disrupt = prof.cmdr_cast_disrupt_prob * _cmdr_threat_mult(cm) * _opp_hand_ratio()
                         disrupt_roll = rng.random() < p_cast_disrupt
+                        if disrupt_roll:
+                            _spend_opp_cards(1)
                         is_stack_counter = disrupt_roll and (rng.random() < prof.cmdr_stack_counter_share)
                         if is_stack_counter and not _try_defend_commander(
                             cm, on_stack=True, cur_colors=color_sources
@@ -6234,8 +6265,6 @@ def simulate_deck(
                                 battlefield.append(fc)
                                 _resolve_etb(fc)
                                 if not _maybe_remove_haymaker(fc):
-                                    if fc.hand_lock_stax:
-                                        active_hand_locks.add(id(fc))
                                     if fc.end_step_draw > 0:
                                         _draw(fc.end_step_draw)
                             color_sources = _color_sources_for_turn()
@@ -6562,8 +6591,6 @@ def simulate_deck(
                         if n_necro > 0:
                             life_total -= n_necro
                             _draw(n_necro)
-                    if cm.hand_lock_stax:
-                        active_hand_locks.add(id(cm))
 
             if mobilize_tokens_this_turn > 0:
                 has_sac_shield = any(b.prevents_token_sacrifice for b in battlefield) or any(
@@ -6576,18 +6603,49 @@ def simulate_deck(
                     for _ in range(sac_n):
                         _on_creature_dies(is_token=True)
 
+            # First-principles 3-opponent turn cycle: draw step, proactive play, cleanup discard
+            opp_max_hand = max(
+                0,
+                7 - sum(p.ast_opp_max_hand_reduction for p in _active_permanents()),
+            )
+            has_opp_draw_lock = any(p.ast_opp_extra_draw_lock for p in _active_permanents())
+            has_end_step_hand_wipe = any(
+                p.ast_opp_discard_each >= 7 and p.ast_opp_discard_trigger == "end_step"
+                for p in _active_permanents()
+            )
+            cycle_table_cards_sum = 0
+            cycle_max_single_hand = 0
+            for opp_i in range(3):
+                was_empty = opp_hands[opp_i] == 0
+                opp_hands[opp_i] = min(9, opp_hands[opp_i] + 1)
+                if (
+                    not was_empty
+                    and prof.bracket >= 4
+                    and turn >= 3
+                    and not has_opp_draw_lock
+                    and opp_hands[opp_i] < 7
+                ):
+                    opp_hands[opp_i] += 1
+                if not was_empty and opp_hands[opp_i] >= 2:
+                    opp_hands[opp_i] -= 1
+                cycle_table_cards_sum += sum(opp_hands)
+                if opp_hands[opp_i] > cycle_max_single_hand:
+                    cycle_max_single_hand = opp_hands[opp_i]
+                if has_end_step_hand_wipe:
+                    opp_hands[opp_i] = 0
+                elif opp_hands[opp_i] > opp_max_hand:
+                    opp_hands[opp_i] = opp_max_hand
+            cycle_hand_ratio = min(1.15, (cycle_table_cards_sum / 3.0) / 21.0)
+
             # Bracket 4/5 opponent win-attempt pressure during opponent turn cycle
             if (
                 died_turn is None
                 and won_turn is None
                 and turn in prof.opp_win_prob_by_turn
             ):
-                eff_opp_win_prob = prof.opp_win_prob_by_turn[turn]
-                if any(b.hand_lock_stax and id(b) in active_hand_locks for b in battlefield) or any(
-                    cmdr_on_board[i] and cmdrs[i].hand_lock_stax and id(cmdrs[i]) in active_hand_locks
-                    for i in range(len(cmdrs))
-                ):
-                    eff_opp_win_prob *= 0.35
+                eff_opp_win_prob = prof.opp_win_prob_by_turn[turn] * cycle_hand_ratio
+                if cycle_max_single_hand <= 1:
+                    eff_opp_win_prob *= 0.25
                 if any(b.opp_cast_restriction_stax for b in battlefield) or any(
                     cmdr_on_board[i] and cmdrs[i].opp_cast_restriction_stax for i in range(len(cmdrs))
                 ):
@@ -6598,6 +6656,7 @@ def simulate_deck(
                 elif etb_turn_shield_until == turn:
                     pass
                 elif rng.random() < eff_opp_win_prob:
+                    _spend_opp_cards(1)
                     is_noncreature_push = rng.random() < prof.opp_noncreature_win_share
                     stopped = False
                     if is_noncreature_push:
@@ -6802,10 +6861,13 @@ def simulate_deck(
                         or cm.repeatable_bf_tutor_cost > 0
                         or cm.sac_treasures_bf_tutor_cost > 0
                     )
-                    p_cycle = prof.cmdr_turn_cycle_removal_prob * (
-                        1.0 if high_threat_c else (0.12 if cm.cmc <= 2 else 0.45)
+                    p_cycle = (
+                        prof.cmdr_turn_cycle_removal_prob
+                        * (1.0 if high_threat_c else (0.12 if cm.cmc <= 2 else 0.45))
+                        * cycle_hand_ratio
                     )
                     if rng.random() < p_cycle:
+                        _spend_opp_cards(1)
                         # Defend against post-resolution turn-cycle removal (Fierce/Swat/Counters/Greaves)
                         defended = cm.is_creature and any(
                             b.grants_creature_shroud_hexproof for b in battlefield

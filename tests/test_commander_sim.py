@@ -170,6 +170,8 @@ def test_browser_entry_single_and_ab() -> None:
     assert "Counterspell" in res["agent_prompt_markdown"]
     assert resolve_bracket_profile(2).bracket == 2
     assert parse_spellbook_included([]) == []
+
+
 def test_auto_counter_per_turn_not_implied_self_protection() -> None:
     """Baitable once-per-turn spell counters must not imply full intrinsic self-protection."""
     boss = profile_card(
@@ -188,6 +190,7 @@ def test_auto_counter_per_turn_not_implied_self_protection() -> None:
     )
     assert boss.auto_counter_per_turn is True
     assert boss.has_intrinsic_self_protection is False
+
 
 def test_activated_pay_life_draw_and_lifelink() -> None:
     """Pay-N-life draw-N creatures should tag and draw substantially more cards in simulation."""
@@ -328,3 +331,91 @@ def test_extra_beginning_phase_untap_and_draw() -> None:
     rep_v = simulate_deck(cmdr, mb_v, runs=200, turns=6, seed=42, bracket=4)
     assert rep_s.mean_cards_seen_by_t6 > rep_v.mean_cards_seen_by_t6
 
+
+def test_hand_lock_stax_suppresses_opponent_interaction_after_discard_cycle() -> None:
+    """Opponents reduced to 0 cards in hand must disrupt and threaten far less after discard steps."""
+    hand_lock_boss = profile_card(
+        _card(
+            "Synthetic Hand Lock Praetor",
+            mana_cost="{8}{U}{U}",
+            cmc=10.0,
+            type_line="Legendary Creature — Praetor",
+            oracle_text=(
+                "Flash\nAt the beginning of your end step, draw seven cards.\n"
+                "Each opponent's maximum hand size is reduced by seven."
+            ),
+            power="5",
+            color_identity=["U"],
+        )
+    )
+    assert hand_lock_boss.hand_lock_stax is True
+    assert hand_lock_boss.ast_opp_max_hand_reduction == 7
+
+    imm_lock_boss = profile_card(
+        _card(
+            "Synthetic Immediate Discard Demon",
+            mana_cost="{4}{B}{R}",
+            cmc=6.0,
+            type_line="Creature — Demon",
+            oracle_text="At the beginning of each end step, each player discards their hand.",
+            power="6",
+            color_identity=["B", "R"],
+        )
+    )
+    assert imm_lock_boss.hand_lock_stax is True
+    assert imm_lock_boss.ast_opp_discard_each == 7
+    assert imm_lock_boss.ast_opp_discard_trigger == "end_step"
+
+    vanilla_boss = profile_card(
+        _card(
+            "Synthetic Vanilla Draw Seven",
+            mana_cost="{8}{U}{U}",
+            cmc=10.0,
+            type_line="Creature — Sphinx",
+            oracle_text="Flash\nAt the beginning of your end step, draw seven cards.",
+            power="5",
+            color_identity=["U"],
+        )
+    )
+    cmdr = profile_card(
+        _card(
+            "Synthetic Poly Cmdr",
+            mana_cost="{2}{U}",
+            cmc=3.0,
+            type_line="Legendary Creature — Wizard",
+            oracle_text="",
+            power="2",
+            color_identity=["U"],
+        ),
+        is_commander=True,
+    )
+    island = profile_card(_card("Island", type_line="Basic Land — Island", produced_mana=["U"]))
+    token_m = profile_card(
+        _card(
+            "Synthetic Token Spell",
+            mana_cost="{1}{U}",
+            cmc=2.0,
+            type_line="Sorcery",
+            oracle_text="Create two 1/1 blue Illusion creature tokens.",
+            color_identity=["U"],
+        )
+    )
+    poly = profile_card(
+        _card(
+            "Synthetic Polymorph",
+            mana_cost="{2}{U}",
+            cmc=3.0,
+            type_line="Sorcery",
+            oracle_text=(
+                "Destroy target creature. Its controller reveals cards from the top of their library "
+                "until they reveal a creature card, then puts that card onto the battlefield."
+            ),
+            color_identity=["U"],
+        )
+    )
+    mb_hl = [island for _ in range(42)] + [token_m for _ in range(25)] + [poly for _ in range(25)] + [hand_lock_boss for _ in range(7)]
+    mb_van = [island for _ in range(42)] + [token_m for _ in range(25)] + [poly for _ in range(25)] + [vanilla_boss for _ in range(7)]
+    rep_hl = simulate_deck(cmdr, mb_hl, runs=300, turns=7, seed=42, bracket=5)
+    rep_van = simulate_deck(cmdr, mb_van, runs=300, turns=7, seed=42, bracket=5)
+    assert rep_hl.pct_survived_by_t6 >= rep_van.pct_survived_by_t6
+    assert rep_hl.pct_win_before_loss_by_t6 >= rep_van.pct_win_before_loss_by_t6
