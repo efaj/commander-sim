@@ -491,6 +491,109 @@ def _try_instant_disrupt_new_boss(
     return False
 
 
+def _polymorph_flip(seat: _SeatState, seats: list[_SeatState], turn: int, count: int = 1) -> None:
+    enter_tapped = _has_opposing_enter_tapped(seats, seat.idx)
+    flipped = 0
+    while flipped < count and seat.library:
+        idx = next((i for i, c in enumerate(seat.library) if c.is_creature), None)
+        if idx is None:
+            if flipped == 0 and not any(p.card.cmc >= 7 and p.card.is_creature for p in seat.battlefield):
+                seat.bricked_no_bosses = True
+            return
+        items = list(seat.library)
+        creature = items.pop(idx)
+        seat.library = deque(items)
+        new_perm = _Perm(card=creature, entered_turn=turn, tapped=enter_tapped)
+        seat.battlefield.append(new_perm)
+        _try_instant_disrupt_new_boss(seats, seat, new_perm, turn)
+        flipped += 1
+
+
+def _try_remove_opposing_lock_or_boss(
+    seat: _SeatState,
+    seats: list[_SeatState],
+    turn: int,
+) -> bool:
+    """Attempt to bounce/remove an opposing stax lock or haymaker boss using Channel or spot removal."""
+    threats: list[tuple[int, _SeatState, _Perm]] = []
+    for o in seats:
+        if o.idx == seat.idx or not o.alive:
+            continue
+        for p in o.battlefield:
+            prio = 0
+            if p.card.bounces_perm_on_spell_cast:
+                prio = 5
+            elif p.card.blocks_even_mv_spells:
+                prio = 4
+            elif p.card.ast_opp_max_hand_reduction >= 5:
+                prio = 4
+            elif p.card.activated_pay_life_draw_count >= 7:
+                prio = 3
+            elif p.card.opponents_creatures_enter_tapped:
+                prio = 2
+            elif p.card.grants_team_unblockable:
+                prio = 2
+            if prio > 0:
+                threats.append((prio, o, p))
+    if not threats:
+        return False
+    threats.sort(key=lambda t: -t[0])
+    _, owner, target = threats[0]
+    avail = _seat_untapped_mana(seat)
+    cols = _seat_color_sources(seat)
+    even_lock = _has_opposing_even_lock(seats, seat.idx)
+    leg_cnt = sum(1 for p in seat.battlefield if p.card.is_legendary and p.card.is_creature) + sum(
+        1 for i, cm in enumerate(seat.cmdrs) if seat.cmdr_on_board[i] and cm.is_legendary
+    )
+
+    # 1. Channel land/ability (activated ability: ignores even_lock and normal counters!)
+    for hc in seat.hand:
+        if target.card.is_creature and hc.channel_bounce_creature_cost > 0:
+            ch_cost = max(1, hc.channel_bounce_creature_cost - leg_cnt)
+            if ch_cost <= avail:
+                _spend_seat_mana(seat, ch_cost)
+                seat.hand.remove(hc)
+                seat.graveyard.append(hc)
+                owner.battlefield.remove(target)
+                owner.hand.append(target.card)
+                return True
+        elif not target.card.is_creature and hc.channel_destroy_art_ench_cost > 0:
+            ch_cost = max(1, hc.channel_destroy_art_ench_cost - leg_cnt)
+            if ch_cost <= avail:
+                _spend_seat_mana(seat, ch_cost)
+                seat.hand.remove(hc)
+                seat.graveyard.append(hc)
+                owner.battlefield.remove(target)
+                owner.graveyard.append(target.card)
+                return True
+
+    # 2. Legal spot removal / bounce (respects Void Winnower printed MV!)
+    for hc in seat.hand:
+        if hc.interaction_kind != "spot_removal":
+            continue
+        if even_lock and int(hc.cmc) % 2 == 0:
+            continue
+        cost = 0 if (hc.free_with_commander and any(on for on in seat.cmdr_on_board)) else int(hc.cmc)
+        if cost <= avail and (cost == 0 or _can_pay_card_colors(hc, cols)):
+            _spend_seat_mana(seat, cost)
+            seat.hand.remove(hc)
+            seat.graveyard.append(hc)
+            if _resolve_stack_priority(seats, seat, hc, turn, is_critical=True):
+                if target.card.activated_pay_life_draw_cost > 0 and target.card.activated_pay_life_draw_mana == 0:
+                    _activate_pay_life_draw(owner, max_activations=2, min_life_buffer=7)
+                owner.battlefield.remove(target)
+                if target.card.cmc >= 7 and target.card.is_creature:
+                    owner.bosses_disrupted += 1
+                if hc.is_exile_removal:
+                    owner.exile.append(target.card)
+                    if hc.exile_heals_power:
+                        owner.life += max(0, target.card.power)
+                elif hc.is_bounce_removal:
+                    owner.hand.append(target.card)
+                else:
+                    owner.graveyard.append(target.card)
+            return True
+    return False
 def _check_combo_win(
     seat: _SeatState,
     seats: list[_SeatState],
