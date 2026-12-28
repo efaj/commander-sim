@@ -286,6 +286,135 @@ def _is_legal_counter(cand: CardProfile, target_card: CardProfile, turn: int, is
         return False
     if cand.alt_free_pitch and not is_own_turn and turn >= 1:
         return True
+
+
+def _resolve_stack_priority(
+    seats: list[_SeatState],
+    caster: _SeatState,
+    spell: CardProfile,
+    turn: int,
+    *,
+    is_critical: bool,
+) -> bool:
+    """Return True if spell resolves, False if countered by an opposing seat's real hand."""
+    if caster.silence_until_turn == turn:
+        return True
+    if any(p.card.grants_protection_or_silence and not p.card.is_instant_or_sorcery for p in caster.battlefield):
+        return True
+    if spell.cant_be_countered:
+        return True
+
+    def _find_best_counter(seat: _SeatState, target_c: CardProfile, is_own_turn: bool) -> tuple[CardProfile, int, bool, bool, int] | None:
+        if _has_opposing_even_lock(seats, seat.idx):
+            blocked_even = True
+        else:
+            blocked_even = False
+        avail = _seat_untapped_mana(seat)
+        cols = _seat_color_sources(seat)
+        cands: list[tuple[int, int, CardProfile, int, bool]] = []
+        for hc in seat.hand:
+            if blocked_even and int(hc.cmc) % 2 == 0:
+                continue
+            if not _is_legal_counter(hc, target_c, turn, is_own_turn):
+                continue
+            cost = int(hc.cmc)
+            use_free = False
+            needs_pitch = False
+            life_cost = hc.life_cost_on_cast
+            if hc.cmc == 0:
+                cost = 0
+                use_free = True
+            elif hc.phyrexian_free_life_cost > 0 and seat.life > hc.phyrexian_free_life_cost:
+                cost = 0
+                life_cost = hc.phyrexian_free_life_cost
+                use_free = True
+            elif hc.free_with_commander and any(on for on in seat.cmdr_on_board):
+                cost = 0
+                use_free = True
+            elif hc.free_trap_zero_cost and is_critical:
+                cost = 0
+                use_free = True
+            elif (
+                hc.free_pitch_requires_card
+                and (not hc.free_pitch_off_turn_only or not is_own_turn)
+                and seat.life > life_cost
+                and any(o is not hc and not o.is_land for o in seat.hand)
+            ):
+                cost = 0
+                use_free = True
+                needs_pitch = True
+            if cost <= avail and (use_free or _can_pay_card_colors(hc, cols)):
+                prio = 0 if (hc.ast_counter_next_main_mana_mode != "none" and not use_free) else (1 if use_free else 2)
+                cands.append((prio, cost, hc, cost, use_free, needs_pitch, life_cost))
+        if not cands:
+            return None
+        cands.sort(key=lambda x: (x[0], x[1], x[2].cmc))
+        _, _, best_c, best_cost, is_free, needs_pitch, life_cost = cands[0]
+        return best_c, best_cost, is_free, needs_pitch, life_cost
+
+    # Check opposing seats in turn order
+    for off in (1, 2, 3):
+        opp = seats[(caster.idx + off) % 4]
+        if not opp.alive:
+            continue
+        found = _find_best_counter(opp, spell, is_own_turn=False)
+        if found is None and is_critical:
+            for _dig in range(2):
+                if _activate_pay_life_draw(opp, max_activations=1, min_life_buffer=5) == 0:
+                    break
+                found = _find_best_counter(opp, spell, is_own_turn=False)
+                if found is not None:
+                    break
+        if found is None:
+            continue
+        c_card, c_cost, is_free, c_pitch, c_life = found
+        # Non-critical plays only get Mana Drained when opp holds open mana
+        if not is_critical and not (
+            c_card.ast_counter_next_main_mana_mode != "none" and not is_free and spell.cmc >= 3
+        ):
+            continue
+        # Soft tax check: if caster can easily pay tax, skip weak tax counter
+        if c_card.counter_soft_tax > 0 and _seat_untapped_mana(caster) >= c_card.counter_soft_tax + 2:
+            continue
+        _spend_seat_mana(opp, c_cost)
+        opp.life = max(0, opp.life - c_life)
+        opp.hand.remove(c_card)
+        opp.graveyard.append(c_card)
+        if c_pitch:
+            pitch_c = next((o for o in opp.hand if not o.is_land), None)
+            if pitch_c is not None:
+                opp.hand.remove(pitch_c)
+        opp.counters_cast += 1
+        # Check if caster can counter back (digging via Pay-N-life: Draw-N if needed)
+        back = _find_best_counter(caster, c_card, is_own_turn=True)
+        if back is None and is_critical:
+            for _dig in range(2):
+                if _activate_pay_life_draw(caster, max_activations=1, min_life_buffer=5) == 0:
+                    break
+                back = _find_best_counter(caster, c_card, is_own_turn=True)
+                if back is not None:
+                    break
+        if back is not None and is_critical:
+            b_card, b_cost, _, b_pitch, b_life = back
+            _spend_seat_mana(caster, b_cost)
+            caster.life = max(0, caster.life - b_life)
+            caster.hand.remove(b_card)
+            caster.graveyard.append(b_card)
+            if b_pitch:
+                pitch_b = next((o for o in caster.hand if not o.is_land), None)
+                if pitch_b is not None:
+                    caster.hand.remove(pitch_b)
+            caster.counters_cast += 1
+            caster.counterwars_won += 1
+            if b_card.ast_counter_next_main_mana_mode == "colorless":
+                caster.pending_next_main_colorless += int(c_card.cmc)
+                caster.mana_drained += int(c_card.cmc)
+            return True
+        if c_card.ast_counter_next_main_mana_mode == "colorless":
+            opp.pending_next_main_colorless += int(spell.cmc)
+            opp.mana_drained += int(spell.cmc)
+        opp.counterwars_won += 1
+        return False
     return True
 
 
@@ -300,6 +429,66 @@ def _apply_tax_triggers(seats: list[_SeatState], caster: _SeatState, spell: Card
             if p.card.draw_engine and p.card.cmc <= 3 and p.card.opp_cast_restriction_stax is False:
                 if not spell.is_creature and (p.card.cmc == 1 or p.card.cmc == 3):
                     _draw_seat(opp, 1, mandatory=False)
+
+
+def _try_instant_disrupt_new_boss(
+    seats: list[_SeatState],
+    owner: _SeatState,
+    boss_perm: _Perm,
+    turn: int,
+) -> bool:
+    """Give opposing alive seats an instant window to bounce/exile/destroy a newly entered boss."""
+    prot_creat = _has_creature_type_protection(owner)
+    for off in (1, 2, 3):
+        opp = seats[(owner.idx + off) % 4]
+        if not opp.alive:
+            continue
+        avail = _seat_untapped_mana(opp)
+        cols = _seat_color_sources(opp)
+        even_lock = _has_opposing_even_lock(seats, opp.idx)
+        leg_cnt = sum(1 for p in opp.battlefield if p.card.is_legendary and p.card.is_creature) + sum(
+            1 for i, cm in enumerate(opp.cmdrs) if opp.cmdr_on_board[i] and cm.is_legendary
+        )
+        # 1. Instant Channel bounce (bypasses even_lock & normal counters; blocked by creature protection only if Channel is a creature)
+        for hc in opp.hand:
+            if hc.channel_bounce_creature_cost > 0 and not (hc.is_creature and prot_creat):
+                ch_cost = max(1, hc.channel_bounce_creature_cost - leg_cnt)
+                if ch_cost <= avail and boss_perm in owner.battlefield:
+                    _spend_seat_mana(opp, ch_cost)
+                    opp.hand.remove(hc)
+                    opp.graveyard.append(hc)
+                    if boss_perm.card.activated_pay_life_draw_cost > 0 and boss_perm.card.activated_pay_life_draw_mana == 0:
+                        _activate_pay_life_draw(owner, max_activations=2, min_life_buffer=7)
+                    owner.battlefield.remove(boss_perm)
+                    owner.hand.append(boss_perm.card)
+                    owner.bosses_disrupted += 1
+                    return True
+        # 2. Instant-speed spot removal / bounce (respects Void Winnower printed MV)
+        for hc in opp.hand:
+            if not hc.has_flash_or_instant or hc.interaction_kind != "spot_removal":
+                continue
+            if even_lock and int(hc.cmc) % 2 == 0:
+                continue
+            cost = 0 if (hc.free_with_commander and any(on for on in opp.cmdr_on_board)) else int(hc.cmc)
+            if cost <= avail and (cost == 0 or _can_pay_card_colors(hc, cols)) and boss_perm in owner.battlefield:
+                _spend_seat_mana(opp, cost)
+                opp.hand.remove(hc)
+                opp.graveyard.append(hc)
+                if _resolve_stack_priority(seats, opp, hc, turn, is_critical=True):
+                    if boss_perm.card.activated_pay_life_draw_cost > 0 and boss_perm.card.activated_pay_life_draw_mana == 0:
+                        _activate_pay_life_draw(owner, max_activations=2, min_life_buffer=7)
+                    owner.battlefield.remove(boss_perm)
+                    owner.bosses_disrupted += 1
+                    if hc.is_exile_removal:
+                        owner.exile.append(boss_perm.card)
+                        if hc.exile_heals_power:
+                            owner.life += max(0, boss_perm.card.power)
+                    elif hc.is_bounce_removal:
+                        owner.hand.append(boss_perm.card)
+                    else:
+                        owner.graveyard.append(boss_perm.card)
+                    return True
+    return False
 
 
 def _check_combo_win(
