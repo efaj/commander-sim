@@ -277,6 +277,8 @@ def _has_opposing_enter_tapped(seats: list[_SeatState], caster_idx: int) -> bool
             if any(p.card.opponents_creatures_enter_tapped for p in s.battlefield):
                 return True
     return False
+
+
 def _is_legal_counter(cand: CardProfile, target_card: CardProfile, turn: int, is_own_turn: bool) -> bool:
     if cand.interaction_kind not in ("any_counter", "noncreature_counter", "redirect_or_veil"):
         return False
@@ -286,6 +288,7 @@ def _is_legal_counter(cand: CardProfile, target_card: CardProfile, turn: int, is
         return False
     if cand.alt_free_pitch and not is_own_turn and turn >= 1:
         return True
+    return True
 
 
 def _resolve_stack_priority(
@@ -594,6 +597,8 @@ def _try_remove_opposing_lock_or_boss(
                     owner.graveyard.append(target.card)
             return True
     return False
+
+
 def _check_combo_win(
     seat: _SeatState,
     seats: list[_SeatState],
@@ -694,3 +699,468 @@ def _check_combo_win(
         if has_bouncer:
             seat.bounce_lock = True
     return None
+
+
+def simulate_pod(
+    decks: list[PodDeckInput],
+    *,
+    games: int = 400,
+    max_turns: int = 10,
+    seed: int = 42,
+) -> PodSimulationReport:
+    """Run a 4-deck shared-battlefield Commander simulation with randomized turn order."""
+    if len(decks) != 4:
+        raise ValueError(f"simulate_pod requires exactly 4 decks, got {len(decks)}")
+
+    rng = random.Random(seed)
+    n_seats = 4
+    wins = [0] * n_seats
+    combo_wins = [0] * n_seats
+    combat_wins = [0] * n_seats
+    alt_wins = [0] * n_seats
+    win_turns: list[list[int]] = [[] for _ in range(n_seats)]
+    survived_end = [0] * n_seats
+    self_losses = [0] * n_seats
+    drained_totals = [0] * n_seats
+    counters_totals = [0] * n_seats
+    counterwars_totals = [0] * n_seats
+    drawn_totals = [0] * n_seats
+    dmg_totals = [0] * n_seats
+    drew_bouncer_games = [0] * n_seats
+    wins_when_drew_bouncer = [0] * n_seats
+    boss_disrupted_games = [0] * n_seats
+    wins_after_boss_disrupted = [0] * n_seats
+    bricked_games = [0] * n_seats
+    game_lengths: list[int] = []
+    draws = 0
+
+    compiled = [_compile_pod_combos(d.combos) for d in decks]
+
+    for _g in range(games):
+        turn_order = rng.sample([0, 1, 2, 3], 4)
+        seats: list[_SeatState] = []
+        for idx in range(4):
+            d = decks[idx]
+            cmdrs = [d.commander] + ([d.partner_commander] if d.partner_commander else [])
+            lib_list = list(d.mainboard)
+            rng.shuffle(lib_list)
+            hand = lib_list[:7]
+            rest_lib = lib_list[7:]
+            # Simple London Mulligan: bottom drawn >=7 MV bosses on mulligan
+            mulls = 0
+            while mulls < 2:
+                n_lands = sum(1 for c in hand if c.is_land or c.is_mdfc_land)
+                n_bosses = sum(1 for c in hand if c.is_creature and c.cmc >= 7)
+                if n_lands == 0 or n_lands >= 6 or n_bosses >= 2:
+                    mulls += 1
+                    rng.shuffle(lib_list)
+                    hand = lib_list[:7]
+                    rest_lib = lib_list[7:]
+                else:
+                    break
+            for _m in range(mulls):
+                boss_i = next((i for i, c in enumerate(hand) if c.is_creature and c.cmc >= 7), None)
+                if boss_i is not None:
+                    rest_lib.append(hand.pop(boss_i))
+                elif hand:
+                    rest_lib.append(hand.pop())
+            st = _SeatState(
+                idx=idx,
+                deck=d,
+                cmdrs=cmdrs,
+                combos=compiled[idx],
+                library=deque(rest_lib),
+                hand=hand,
+                cmdr_on_board=[False] * len(cmdrs),
+                cmdr_casts=[0] * len(cmdrs),
+                cmdr_loyalty=[c.starting_loyalty for c in cmdrs],
+                cmdr_entered_turn=[-1] * len(cmdrs),
+                cards_drawn=len(hand),
+                drew_bouncer=any(c.bounces_perm_on_spell_cast for c in hand),
+            )
+            seats.append(st)
+
+        winner: int | None = None
+        win_kind = ""
+        end_turn = max_turns
+
+        for turn in range(1, max_turns + 1):
+            for s_idx in turn_order:
+                seat = seats[s_idx]
+                if not seat.alive:
+                    continue
+
+                # 1. Untap & Upkeep (including Urza's Saga Chapter II/III)
+                for lp in list(seat.lands):
+                    lp.tapped = False
+                    if lp.card.saga_artifact_tutor and (turn - lp.entered_turn) >= 2:
+                        seat.tokens.append((2, turn, False, False))
+                        seat.lands.remove(lp)
+                        seat.graveyard.append(lp.card)
+                        has_bouncer_now = any(p.card.bounces_perm_on_spell_cast for p in seat.battlefield) or any(c.bounces_perm_on_spell_cast for c in seat.hand)
+                        art_cands = [
+                            (i, c)
+                            for i, c in enumerate(seat.library)
+                            if ("Artifact" in c.card_types) and not c.is_land and not c.has_x_cost and c.cmc <= 1 and c.colored_pips == 0
+                        ]
+                        if art_cands:
+                            best_i, best_art = max(
+                                art_cands,
+                                key=lambda ic: (
+                                    6 if (has_bouncer_now and (ic[1].is_perm_etb_opp_mill or ic[1].is_tap_opp_mill_artifact)) else 0,
+                                    5 if ic[1].rock_net_mana >= 2 else (4 if ic[1].rock_burst_mana >= 3 else (1 if ic[1].rock_net_mana >= 1 else 0)),
+                                    -ic[1].cmc,
+                                ),
+                            )
+                            items = list(seat.library)
+                            items.pop(best_i)
+                            seat.library = deque(items)
+                            seat.battlefield.append(_Perm(card=best_art, entered_turn=turn, tapped=False))
+                for p in seat.battlefield:
+                    if p.card.rock_burst_mana == 0:
+                        p.tapped = False
+                    if p.card.is_burden_draw_ring and p.counters > 0:
+                        seat.life -= p.counters
+                    else:
+                        seat.life -= p.card.life_cost_per_turn
+                    if p.card.upkeep_tokens > 0:
+                        seat.tokens.extend(
+                            (p.card.spawned_token_power, turn, False, "flying" in p.card.spawned_token_subtypes)
+                            for _ in range(p.card.upkeep_tokens)
+                        )
+                seat.tapped_treasures = 0
+                if seat.life <= 0:
+                    seat.alive = False
+                    seat.self_loss = True
+                    continue
+
+                # 2. Mandatory Draw Step
+                if not (turn == 1 and s_idx == turn_order[0]):
+                    _draw_seat(seat, 1, mandatory=True)
+                    if not seat.alive:
+                        continue
+
+                # 3. Land Drop (fetches crack for 1 life)
+                land_idx = next((i for i, c in enumerate(seat.hand) if c.is_land or c.is_mdfc_land), None)
+                if land_idx is not None:
+                    lnd = seat.hand.pop(land_idx)
+                    if lnd.is_fetchland and seat.library:
+                        seat.life -= 1
+                        seat.graveyard.append(lnd)
+                        f_idx = next((i for i, c in enumerate(seat.library) if c.is_land and not c.is_fetchland), None)
+                        if f_idx is not None:
+                            items = list(seat.library)
+                            got_l = items.pop(f_idx)
+                            seat.library = deque(items)
+                            seat.lands.append(_Perm(card=got_l, entered_turn=turn, tapped=got_l.etb_tapped == "always"))
+                    else:
+                        seat.lands.append(_Perm(card=lnd, entered_turn=turn, tapped=lnd.etb_tapped == "always"))
+
+                # 4. Main Phase: Remove opposing locks/bosses, then play fast mana, rocks, tutors, Polymorphs, engines, commanders
+                _try_remove_opposing_lock_or_boss(seat, seats, turn)
+                even_lock = _has_opposing_even_lock(seats, s_idx)
+                enter_tapped = _has_opposing_enter_tapped(seats, s_idx)
+                for _step in range(8):
+                    avail = _seat_untapped_mana(seat)
+                    cols = _seat_color_sources(seat)
+                    # Check combo win before committing more mana
+                    cw = _check_combo_win(seat, seats, rng, even_lock=even_lock)
+                    if cw is not None:
+                        win_k, primary_sp = cw
+                        if _resolve_stack_priority(seats, seat, primary_sp or seat.cmdrs[0], turn, is_critical=True):
+                            for o in seats:
+                                if o.idx != s_idx:
+                                    o.life = 0
+                                    o.alive = False
+                            winner = s_idx
+                            win_kind = win_k
+                            end_turn = turn
+                            break
+
+                    # Proactive Pay-N-life: Draw-N refill (Griselbrand) + The One Ring tap draw + Proteus Staff
+                    if len(seat.hand) < 9:
+                        _activate_pay_life_draw(seat, max_activations=1, min_life_buffer=9)
+                    for bp in seat.battlefield:
+                        if bp.card.is_burden_draw_ring and not bp.tapped:
+                            bp.tapped = True
+                            bp.counters += 1
+                            _draw_seat(seat, bp.counters, mandatory=False)
+                        elif bp.card.activated_polymorph_cost > 0 and not bp.tapped and seat.tokens and avail >= bp.card.activated_polymorph_cost:
+                            _spend_seat_mana(seat, bp.card.activated_polymorph_cost)
+                            avail = _seat_untapped_mana(seat)
+                            bp.tapped = True
+                            seat.tokens.pop()
+                            _polymorph_flip(seat, seats, turn, count=1)
+
+                    # Free / cheap ramp first; Undaunted discounts Divergent Transformations
+                    opp_alive_cnt = sum(1 for o in seats if o.idx != s_idx and o.alive)
+                    played = False
+                    cands = sorted(
+                        (
+                            c
+                            for c in seat.hand
+                            if not c.is_land
+                            and not c.is_mdfc_land
+                            and not c.is_interaction
+                            and not (even_lock and int(c.cmc) % 2 == 0)
+                            and max(0, int(c.cmc) - (opp_alive_cnt if c.has_undaunted else 0)) <= avail
+                            and _can_pay_card_colors(c, cols)
+                        ),
+                        key=lambda c: (
+                            0 if (c.cmc == 0 or c.rock_net_mana > 0 or c.rock_burst_mana > 0) else (
+                                1 if c.creates_tokens_on_cast > 0 else (
+                                    2 if (c.is_polymorph_spell or c.draw_engine or c.tutor_target != "none") else 3
+                                )
+                            ),
+                            c.cmc,
+                        ),
+                    )
+                    if cands:
+                        sp = cands[0]
+                        eff_sp_cost = max(0, int(sp.cmc) - (opp_alive_cnt if sp.has_undaunted else 0))
+                        is_crit = bool(sp.is_polymorph_spell or sp.is_ad_nauseam or sp.is_wincon or sp.combo_tags)
+                        _spend_seat_mana(seat, eff_sp_cost)
+                        seat.hand.remove(sp)
+                        _apply_tax_triggers(seats, seat, sp)
+                        if _resolve_stack_priority(seats, seat, sp, turn, is_critical=is_crit):
+                            if sp.is_instant_or_sorcery:
+                                seat.graveyard.append(sp)
+                                if sp.creates_tokens_on_cast > 0:
+                                    seat.tokens.extend(
+                                        (sp.spawned_token_power, turn, sp.tokens_have_haste, False)
+                                        for _ in range(sp.creates_tokens_on_cast)
+                                    )
+                                if sp.is_polymorph_spell and seat.tokens:
+                                    if sp.polymorph_hits_count >= 3:
+                                        n_flip = len(seat.tokens)
+                                        seat.tokens.clear()
+                                        _polymorph_flip(seat, seats, turn, count=n_flip)
+                                    else:
+                                        n_flip = min(sp.polymorph_hits_count, len(seat.tokens))
+                                        for _pf in range(n_flip):
+                                            seat.tokens.pop()
+                                        _polymorph_flip(seat, seats, turn, count=n_flip)
+                                if sp.draw_burst > 0:
+                                    _draw_seat(seat, sp.draw_burst, mandatory=False)
+                                if sp.tucks_from_hand_to_top > 0:
+                                    for _tk in range(min(sp.tucks_from_hand_to_top, len(seat.hand))):
+                                        b_idx = next((i for i, c in enumerate(seat.hand) if c.is_creature and c.cmc >= 7), None)
+                                        tuck_c = seat.hand.pop(b_idx) if b_idx is not None else seat.hand.pop()
+                                        seat.library.appendleft(tuck_c)
+                                if sp.tutor_target != "none" and seat.library:
+                                    _draw_seat(seat, 1, mandatory=False)
+                                if sp.ritual_net_mana > 0:
+                                    seat.pending_next_main_colorless += sp.ritual_net_mana
+                            else:
+                                new_p = _Perm(card=sp, entered_turn=turn, tapped=enter_tapped and (("Artifact" in sp.card_types) or sp.is_creature))
+                                seat.battlefield.append(new_p)
+                                if sp.creates_tokens_on_cast > 0:
+                                    seat.tokens.extend(
+                                        (sp.spawned_token_power, turn, sp.tokens_have_haste, False)
+                                        for _ in range(sp.creates_tokens_on_cast)
+                                    )
+                                if sp.is_creature and sp.cmc >= 7:
+                                    _try_instant_disrupt_new_boss(seats, seat, new_p, turn)
+                                if sp.etb_draw > 0:
+                                    _draw_seat(seat, sp.etb_draw, mandatory=False)
+                                if sp.rock_burst_mana > 0:
+                                    seat.pending_next_main_colorless += sp.rock_burst_mana
+                        else:
+                            seat.graveyard.append(sp)
+                        played = True
+                    # Cast commander if affordable and not on board
+                    if not played:
+                        for ci, cm in enumerate(seat.cmdrs):
+                            if seat.cmdr_on_board[ci]:
+                                continue
+                            if even_lock and int(cm.cmc) % 2 == 0:
+                                continue
+                            c_cost = int(cm.cmc) + 2 * seat.cmdr_casts[ci]
+                            if c_cost <= avail and _can_pay_card_colors(cm, cols):
+                                _spend_seat_mana(seat, c_cost)
+                                if _resolve_stack_priority(seats, seat, cm, turn, is_critical=(cm.cmc >= 4)):
+                                    seat.cmdr_on_board[ci] = True
+                                    seat.cmdr_casts[ci] += 1
+                                    seat.cmdr_entered_turn[ci] = turn
+                                    seat.cmdr_loyalty[ci] = cm.starting_loyalty
+                                    played = True
+                                else:
+                                    seat.cmdr_casts[ci] += 1
+                                    played = True
+                                break
+                    # Planeswalker commander loyalty abilities (+1 draw 2, -3 polymorph)
+                    if not played:
+                        for ci, cm in enumerate(seat.cmdrs):
+                            if not seat.cmdr_on_board[ci] or not cm.is_planeswalker:
+                                continue
+                            if cm.pw_polymorph_cost > 0 and seat.cmdr_loyalty[ci] >= cm.pw_polymorph_cost and seat.tokens:
+                                seat.cmdr_loyalty[ci] -= cm.pw_polymorph_cost
+                                seat.tokens.pop()
+                                _polymorph_flip(seat, seats, turn, count=1)
+                                break
+                            elif cm.pw_plus_draw > 0:
+                                seat.cmdr_loyalty[ci] += 1
+                                _draw_seat(seat, cm.pw_plus_draw, mandatory=False)
+                                if cm.pw_tucks_from_hand and seat.hand:
+                                    b_idx = next((i for i, c in enumerate(seat.hand) if c.is_creature and c.cmc >= 7), None)
+                                    tuck_c = seat.hand.pop(b_idx) if b_idx is not None else max(seat.hand, key=lambda c: c.cmc)
+                                    if tuck_c in seat.hand:
+                                        seat.hand.remove(tuck_c)
+                                    seat.library.append(tuck_c)
+                                break
+                    if not played:
+                        break
+
+                if winner is not None:
+                    break
+
+                # 5. Combat against lowest-life alive opponent using real untapped blockers
+                alive_opps = [o for o in seats if o.idx != s_idx and o.alive]
+                if alive_opps:
+                    atks: list[tuple[int, bool, bool]] = []
+                    for p in seat.battlefield:
+                        if p.card.is_creature and not p.tapped and (p.entered_turn < turn or p.card.has_haste):
+                            atks.append((max(1, p.card.power), p.card.has_evasion, p.card.has_lifelink))
+                    for ci, cm in enumerate(seat.cmdrs):
+                        if seat.cmdr_on_board[ci] and cm.is_creature and (seat.cmdr_entered_turn[ci] < turn or cm.has_haste):
+                            atks.append((max(1, cm.power), cm.has_evasion, cm.has_lifelink))
+                    for tp, et, th, tf in seat.tokens:
+                        if et < turn or th:
+                            atks.append((max(1, tp), tf, False))
+                    if atks:
+                        unblockable = seat.bounce_lock or any(p.card.grants_team_unblockable for p in seat.battlefield)
+                        half_blk = any(p.card.halves_opp_blockers for p in seat.battlefield)
+                        target = min(alive_opps, key=lambda o: o.life)
+                        if _has_creature_type_protection(target):
+                            dmg = 0
+                        else:
+                            blks = [
+                                b for b in target.battlefield
+                                if b.card.is_creature and not b.tapped and (not half_blk or int(b.card.cmc) % 2 == 1)
+                            ]
+                            avail_fly = sum(1 for b in blks if b.card.has_evasion)
+                            avail_gnd = len(blks) - avail_fly + len(target.tokens)
+                            dmg = 0
+                            for ap, afly, alife in atks:
+                                if alife:
+                                    seat.life += ap
+                                if unblockable:
+                                    dmg += ap
+                                elif afly:
+                                    if avail_fly > 0:
+                                        avail_fly -= 1
+                                    else:
+                                        dmg += ap
+                                else:
+                                    if avail_gnd > 0:
+                                        avail_gnd -= 1
+                                    else:
+                                        dmg += ap
+                        if dmg > 0:
+                            target.life = max(0, target.life - dmg)
+                            seat.damage_dealt += dmg
+                            if target.life == 0:
+                                target.alive = False
+
+                # Check last-player-standing victory
+                if sum(1 for o in seats if o.alive) == 1 and seat.alive:
+                    winner = s_idx
+                    win_kind = "combat"
+                    end_turn = turn
+                    break
+
+                # 6. End step & Cleanup discard
+                for p in seat.battlefield:
+                    if p.card.end_step_draw > 0:
+                        _draw_seat(seat, p.card.end_step_draw, mandatory=p.card.has_mandatory_end_step_draw)
+                        if not seat.alive:
+                            break
+                if seat.alive:
+                    max_hand = max(
+                        0,
+                        7 - sum(
+                            p.card.ast_opp_max_hand_reduction
+                            for o in seats
+                            if o.idx != s_idx and o.alive
+                            for p in o.battlefield
+                        ),
+                    )
+                    while len(seat.hand) > max_hand:
+                        disc = max(seat.hand, key=lambda c: c.cmc)
+                        seat.hand.remove(disc)
+                        seat.graveyard.append(disc)
+
+            if winner is not None:
+                break
+
+        game_lengths.append(end_turn)
+        if winner is None:
+            draws += 1
+        else:
+            wins[winner] += 1
+            win_turns[winner].append(end_turn)
+            if win_kind == "combo":
+                combo_wins[winner] += 1
+            elif win_kind == "alt":
+                alt_wins[winner] += 1
+            else:
+                combat_wins[winner] += 1
+        for i, st in enumerate(seats):
+            if st.alive:
+                survived_end[i] += 1
+            if st.self_loss:
+                self_losses[i] += 1
+            drained_totals[i] += st.mana_drained
+            counters_totals[i] += st.counters_cast
+            counterwars_totals[i] += st.counterwars_won
+            drawn_totals[i] += st.cards_drawn
+            dmg_totals[i] += st.damage_dealt
+            if st.drew_bouncer:
+                drew_bouncer_games[i] += 1
+                if winner == i:
+                    wins_when_drew_bouncer[i] += 1
+            if st.bosses_disrupted > 0:
+                boss_disrupted_games[i] += 1
+                if winner == i:
+                    wins_after_boss_disrupted[i] += 1
+            if st.bricked_no_bosses:
+                bricked_games[i] += 1
+
+    game_lengths.sort()
+    seat_reports: list[PodSeatReport] = []
+    for i, d in enumerate(decks):
+        wt = sorted(win_turns[i])
+        med_wt = float(wt[len(wt) // 2]) if wt else None
+        seat_reports.append(
+            PodSeatReport(
+                name=d.name,
+                wins=wins[i],
+                win_rate_pct=round(100.0 * wins[i] / games, 1),
+                combo_wins=combo_wins[i],
+                combat_wins=combat_wins[i],
+                alt_wins=alt_wins[i],
+                median_win_turn=med_wt,
+                survival_pct=round(100.0 * survived_end[i] / games, 1),
+                self_losses=self_losses[i],
+                mean_mana_drained=round(drained_totals[i] / games, 2),
+                mean_counters_cast=round(counters_totals[i] / games, 2),
+                mean_counterwars_won=round(counterwars_totals[i] / games, 2),
+                mean_cards_drawn=round(drawn_totals[i] / games, 1),
+                mean_damage_dealt=round(dmg_totals[i] / games, 1),
+                drew_bouncer_games=drew_bouncer_games[i],
+                wins_when_drew_bouncer=wins_when_drew_bouncer[i],
+                win_rate_when_drew_bouncer_pct=round(100.0 * wins_when_drew_bouncer[i] / max(1, drew_bouncer_games[i]), 1),
+                boss_disrupted_games=boss_disrupted_games[i],
+                wins_after_boss_disrupted=wins_after_boss_disrupted[i],
+                win_rate_after_boss_disrupted_pct=round(100.0 * wins_after_boss_disrupted[i] / max(1, boss_disrupted_games[i]), 1),
+                bricked_no_bosses_left_pct=round(100.0 * bricked_games[i] / games, 1),
+            )
+        )
+
+    return PodSimulationReport(
+        games=games,
+        max_turns=max_turns,
+        draws=draws,
+        median_game_length=float(game_lengths[len(game_lengths) // 2]),
+        seats=seat_reports,
+    )

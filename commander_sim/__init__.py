@@ -17,6 +17,12 @@ from commander_sim.compare import (
     resolve_bracket_profile,
 )
 from commander_sim.parser import DeckParseError, ParsedDeck, parse_decklist
+from commander_sim.pod_simulator import (
+    PodDeckInput,
+    PodSeatReport,
+    PodSimulationReport,
+    simulate_pod,
+)
 from commander_sim.prompt_export import OptimizationGoal, build_agent_optimization_prompt
 from commander_sim.simulator import (
     BRACKET_PROFILES,
@@ -39,6 +45,9 @@ __all__ = [
     "METRIC_COMPARE_SPEC",
     "OptimizationGoal",
     "ParsedDeck",
+    "PodDeckInput",
+    "PodSeatReport",
+    "PodSimulationReport",
     "SimProfileOverrides",
     "SimulationReport",
     "allowed_color_identity",
@@ -55,4 +64,5 @@ __all__ = [
     "profile_card",
     "resolve_bracket_profile",
     "simulate_deck",
+    "simulate_pod",
 ]
