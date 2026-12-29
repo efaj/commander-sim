@@ -894,3 +894,140 @@ def test_commander_free_first_mulligan_and_boss_bottoming() -> None:
     hand, lib = _prepare_pod_opening_hand(deck, [cmdr], random.Random(7))
     assert 5 <= len(hand) <= 7
     assert len(hand) + len(lib) == 50
+
+
+def test_dec14_advisory_warnings_and_bracket_1_to_5_pacing() -> None:
+    """Verify Dec 14 soft advisories flag early-win pacing, chaining, stax, and velocity without flipping bracket_legal."""
+    from commander_sim import BracketAdvisory, EXPECTED_SETUP_TURNS, evaluate_deck_advisories
+
+    assert EXPECTED_SETUP_TURNS == {1: 9, 2: 8, 3: 7, 4: 5, 5: 0}
+
+    cmdrs, main = _sample_deck_dicts()
+    cmdr_p = profile_card(cmdrs[0], is_commander=True)
+    main_p = [profile_card(c, is_commander=False) for c in main]
+
+    # Bracket 1 is now a supported profile and returns hard-legal + soft advisory arrays
+    rep_b1 = simulate_deck(cmdr_p, main_p, runs=250, turns=10, seed=42, bracket=1)
+    assert rep_b1.bracket == 1
+    assert rep_b1.expected_setup_turns == 9
+    assert rep_b1.audit.bracket_legal is True
+    assert isinstance(rep_b1.advisories, list)
+    assert len(rep_b1.win_turn_histogram) == 10
+
+    # Synthetic fast-win pacing advisory: 35% early wins before B3 ~7T setup window triggers mismatch
+    b3_audit = audit_deck(cmdr_p, main_p, bracket=3)
+    fast_advs = evaluate_deck_advisories(
+        3,
+        b3_audit,
+        [cmdr_p, *main_p],
+        None,
+        pct_win_before_setup_turns=35.0,
+        total_win_rate_pct=60.0,
+        median_win_turn=6.0,
+        p25_win_turn=5.0,
+        pct_abrupt_wins=80.0,
+    )
+    assert all(isinstance(a, BracketAdvisory) for a in fast_advs)
+    codes = {a.code for a in fast_advs}
+    assert "pacing_too_fast" in codes
+    assert "telegraphing_abrupt_b3" in codes
+    assert b3_audit.bracket_legal is True
+
+    # Extra-turn chaining advisory in B3 (1 extra-turn spell + 2 recursion/copy spells)
+    et_spell = profile_card(
+        _card(
+            "Synthetic Extra Turn",
+            mana_cost="{3}{U}{U}",
+            cmc=5.0,
+            type_line="Sorcery",
+            oracle_text="Take an extra turn after this one.",
+            color_identity=["U"],
+        )
+    )
+    rec_1 = profile_card(
+        _card(
+            "Synthetic Spell Recursion A",
+            mana_cost="{2}{U}{U}",
+            cmc=4.0,
+            type_line="Creature — Human Wizard",
+            oracle_text="When this creature enters, return target instant or sorcery card from your graveyard to your hand.",
+            color_identity=["U"],
+        )
+    )
+    rec_2 = profile_card(
+        _card(
+            "Synthetic Spell Copy B",
+            mana_cost="{2}{U}",
+            cmc=3.0,
+            type_line="Enchantment",
+            oracle_text="Whenever you cast an instant or sorcery spell, copy it. You may choose new targets for the copy.",
+            color_identity=["U"],
+        )
+    )
+    mb_et = [et_spell, rec_1, rec_2, *main_p[:-3]]
+    et_audit = audit_deck(cmdr_p, mb_et, bracket=3)
+    assert et_audit.bracket_legal is True
+    assert any(a.code == "extra_turn_chaining_risk" for a in et_audit.advisories)
+
+    # Stax lock pressure advisory in B2 (hand size reduction -7)
+    hand_lock = profile_card(
+        _card(
+            "Synthetic Hand Lock",
+            mana_cost="{8}{U}{U}",
+            cmc=10.0,
+            type_line="Creature — Leviathan",
+            oracle_text="Each opponent's maximum hand size is reduced by seven.",
+            color_identity=["U"],
+        )
+    )
+    mb_stax = [hand_lock, *main_p[:-1]]
+    stax_audit = audit_deck(cmdr_p, mb_stax, bracket=2)
+    assert stax_audit.bracket_legal is True
+    assert any(a.code == "stax_lock_pressure" for a in stax_audit.advisories)
+
+
+def test_cedh_pillar_presets_and_browser_pod_bridge() -> None:
+    """Verify all 5 built-in cEDH presets are 100-card singleton and browser pod bridge runs deterministically."""
+    from commander_sim import CEDH_PILLAR_PRESETS, CEDH_POD_LINEUPS
+    from commander_sim.browser_entry import get_cedh_presets_json, run_browser_pod_simulation_json
+
+    assert set(CEDH_PILLAR_PRESETS.keys()) == {"rog_si", "blue_farm", "kinnan", "tymna_thrasios", "tivit"}
+    assert "cedh_midrange_meta" in CEDH_POD_LINEUPS
+    for pid, preset in CEDH_PILLAR_PRESETS.items():
+        all_names = preset.commanders + preset.mainboard
+        assert len(all_names) == 100, f"{pid} must have 100 cards"
+        assert len(set(all_names)) == 100, f"{pid} must be singleton"
+        assert "Synthetic" not in preset.decklist_text
+
+    presets_json = json.loads(get_cedh_presets_json())
+    assert len(presets_json["presets"]) == 5
+
+    cmdrs, main = _sample_deck_dicts()
+    seat_payload = {
+        "label": "Seat",
+        "deck_name": "Sample",
+        "commanders": cmdrs,
+        "mainboard": main,
+        "explicit_commander": True,
+        "spellbook_included": [],
+    }
+    pod_req = {
+        "bracket": 3,
+        "runs": 100,
+        "turns": 6,
+        "seed": 7,
+        "seats": [
+            {**seat_payload, "deck_name": "Seat 1"},
+            {**seat_payload, "deck_name": "Seat 2"},
+            {**seat_payload, "deck_name": "Seat 3"},
+            {**seat_payload, "deck_name": "Seat 4"},
+        ],
+        "seat_1_deck_b": {**seat_payload, "deck_name": "Seat 1 B"},
+    }
+    r1 = json.loads(run_browser_pod_simulation_json(json.dumps(pod_req)))
+    r2 = json.loads(run_browser_pod_simulation_json(json.dumps(pod_req)))
+    assert r1 == r2
+    assert r1["mode"] == "pod"
+    assert len(r1["pod_a"]["seats"]) == 4
+    assert r1["seat_1_comparison"]["total_swaps"] == 0
+    assert r1["pod_a"]["seats"][0]["expected_setup_turns"] == 7

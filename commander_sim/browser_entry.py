@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from commander_sim.cedh_presets import CEDH_PILLAR_PRESETS, CEDH_POD_LINEUPS
 from commander_sim.combo_models import ComboLine, parse_spellbook_included
 from commander_sim.compare import (
     SimProfileOverrides,
+    compute_card_diff,
     compute_sim_comparison_from_names,
     extract_all_names,
     format_canonical_decklist,
     resolve_bracket_profile,
 )
 from commander_sim.parser import parse_decklist
+from commander_sim.pod_simulator import PodDeckInput, simulate_pod
 from commander_sim.prompt_export import OptimizationGoal, build_agent_optimization_prompt
 from commander_sim.simulator import SimulationReport, simulate_deck
 from commander_sim.tagger import CardProfile, profile_card
@@ -235,3 +238,111 @@ def run_browser_simulation_json(payload_json: str) -> str:
         "agent_prompt_markdown": prompt_md,
     }
     return json.dumps(result)
+
+
+def get_cedh_presets_json() -> str:
+    """Return built-in IP-clean cEDH pillar preset metadata & lineup definitions."""
+    return json.dumps(
+        {
+            "presets": {k: v.model_dump(mode="json") for k, v in CEDH_PILLAR_PRESETS.items()},
+            "lineups": CEDH_POD_LINEUPS,
+        }
+    )
+
+
+def run_browser_pod_simulation_json(payload_json: str) -> str:
+    """Run deterministic 4-seat shared-battlefield pod simulation (+ optional Seat 1 A/B compare)."""
+    payload = json.loads(payload_json)
+    bracket = int(payload.get("bracket", 5))
+    games = max(100, min(1000, int(payload.get("runs", 400))))
+    max_turns = max(4, min(12, int(payload.get("turns", 10))))
+    seed = int(payload.get("seed", 42))
+
+    raw_seats = list(payload.get("seats") or [])
+    if len(raw_seats) != 4:
+        raise ValueError(f"Pod simulation requires exactly 4 seats, got {len(raw_seats)}.")
+
+    pod_inputs_a: list[PodDeckInput] = []
+    seat_1_names_a: list[str] = []
+    for idx, seat_payload in enumerate(raw_seats):
+        label, name, cmdr, partner, main, combos, _text = _build_deck(seat_payload)
+        preset_id = str(seat_payload.get("preset_id") or "").strip()
+        if not combos and preset_id and preset_id in CEDH_PILLAR_PRESETS:
+            combos = list(CEDH_PILLAR_PRESETS[preset_id].combos)
+        if idx == 0:
+            seat_1_names_a = extract_all_names(cmdr, partner, main)
+        pod_inputs_a.append(
+            PodDeckInput(
+                name=name or label,
+                commander=cmdr,
+                partner_commander=partner,
+                mainboard=main,
+                combos=combos,
+            )
+        )
+
+    pod_a = simulate_pod(
+        pod_inputs_a,
+        games=games,
+        max_turns=max_turns,
+        seed=seed,
+        bracket=bracket,
+    )
+
+    pod_b_dump: dict[str, Any] | None = None
+    seat_1_comparison: dict[str, Any] | None = None
+    if payload.get("seat_1_deck_b"):
+        label_b, name_b, cmdr_b, partner_b, main_b, combos_b, _text_b = _build_deck(
+            payload["seat_1_deck_b"]
+        )
+        preset_id_b = str(payload["seat_1_deck_b"].get("preset_id") or "").strip()
+        if not combos_b and preset_id_b and preset_id_b in CEDH_PILLAR_PRESETS:
+            combos_b = list(CEDH_PILLAR_PRESETS[preset_id_b].combos)
+        deck_1_b = PodDeckInput(
+            name=name_b or label_b,
+            commander=cmdr_b,
+            partner_commander=partner_b,
+            mainboard=main_b,
+            combos=combos_b,
+        )
+        pod_b = simulate_pod(
+            [deck_1_b, pod_inputs_a[1], pod_inputs_a[2], pod_inputs_a[3]],
+            games=games,
+            max_turns=max_turns,
+            seed=seed,
+            bracket=bracket,
+        )
+        pod_b_dump = pod_b.model_dump(mode="json")
+        seat_1_names_b = extract_all_names(cmdr_b, partner_b, main_b)
+        removed, added, unchanged, swaps = compute_card_diff(seat_1_names_a, seat_1_names_b)
+        sa = pod_a.seats[0]
+        sb = pod_b.seats[0]
+        med_delta = (
+            round(sb.median_win_turn - sa.median_win_turn, 2)
+            if (sa.median_win_turn is not None and sb.median_win_turn is not None)
+            else None
+        )
+        seat_1_comparison = {
+            "removed_from_a": removed,
+            "added_in_b": added,
+            "unchanged_count": unchanged,
+            "total_swaps": swaps,
+            "win_rate_delta": round(sb.win_rate_pct - sa.win_rate_pct, 1),
+            "median_win_turn_delta": med_delta,
+            "survival_delta": round(sb.survival_pct - sa.survival_pct, 1),
+            "counterwars_won_delta": round(sb.mean_counterwars_won - sa.mean_counterwars_won, 2),
+        }
+
+    return json.dumps(
+        {
+            "mode": "pod",
+            "bracket": pod_a.bracket,
+            "bracket_label": pod_a.bracket_label,
+            "games": games,
+            "max_turns": max_turns,
+            "seed": seed,
+            "pod_a": pod_a.model_dump(mode="json"),
+            "pod_b": pod_b_dump,
+            "seat_1_comparison": seat_1_comparison,
+        }
+    )

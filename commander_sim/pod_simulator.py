@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 import random
 
 from pydantic import BaseModel, Field
 
+from commander_sim.advisories import (
+    EXPECTED_SETUP_TURNS,
+    BracketAdvisory,
+    evaluate_pod_seat_advisories,
+    format_advisory_line,
+)
 from commander_sim.combo_models import ComboLine
+from commander_sim.simulator import BRACKET_PROFILES, BracketAudit, audit_deck
 from commander_sim.tagger import CardProfile
 
 
@@ -46,6 +53,14 @@ class PodSeatReport(BaseModel):
     wins_after_boss_disrupted: int = 0
     win_rate_after_boss_disrupted_pct: float = 0.0
     bricked_no_bosses_left_pct: float = 0.0
+    expected_setup_turns: int = 0
+    win_turn_histogram: dict[int, float] = Field(default_factory=dict)
+    pct_win_before_setup_turns: float = 0.0
+    p25_win_turn: float | None = None
+    pct_abrupt_wins: float = 0.0
+    audit: BracketAudit | None = None
+    advisories: list[BracketAdvisory] = Field(default_factory=list)
+    advisory_warnings: list[str] = Field(default_factory=list)
 
 
 class PodSimulationReport(BaseModel):
@@ -55,6 +70,8 @@ class PodSimulationReport(BaseModel):
     max_turns: int
     draws: int
     median_game_length: float
+    bracket: int = 5
+    bracket_label: str = "Bracket 5 (Unlimited)"
     seats: list[PodSeatReport]
 
 
@@ -1219,6 +1236,7 @@ def simulate_pod(
     games: int = 400,
     max_turns: int = 10,
     seed: int = 42,
+    bracket: int = 5,
 ) -> PodSimulationReport:
     """Run a 4-deck shared-battlefield Commander simulation with randomized turn order."""
     if len(decks) != 4:
@@ -1798,10 +1816,53 @@ def simulate_pod(
                 bricked_games[i] += 1
 
     game_lengths.sort()
+    prof = BRACKET_PROFILES.get(bracket, BRACKET_PROFILES[5])
+    setup_turns = EXPECTED_SETUP_TURNS.get(prof.bracket, 0)
     seat_reports: list[PodSeatReport] = []
     for i, d in enumerate(decks):
         wt = sorted(win_turns[i])
         med_wt = float(wt[len(wt) // 2]) if wt else None
+        wt_counts: Counter[int] = Counter(wt)
+        win_hist = {t: round(100.0 * wt_counts[t] / games, 1) for t in range(1, max_turns + 1)}
+        early_wins = sum(1 for t in wt if t < setup_turns) if setup_turns > 0 else 0
+        pct_early = round(100.0 * early_wins / games, 1) if setup_turns > 0 else 0.0
+        p25_wt: float | None = None
+        cum = 0
+        for t_key in range(1, max_turns + 1):
+            cum += wt_counts[t_key]
+            if (100.0 * cum / games) >= 25.0:
+                p25_wt = float(t_key)
+                break
+        abrupt_pct = (
+            round(100.0 * (combo_wins[i] + alt_wins[i]) / wins[i], 1)
+            if wins[i] >= 3
+            else 0.0
+        )
+        seat_audit = audit_deck(
+            d.commander,
+            d.mainboard,
+            partner_commander=d.partner_commander,
+            bracket=prof.bracket,
+            combos=d.combos,
+            profile=prof,
+        )
+        all_seat_cards = [d.commander] + ([d.partner_commander] if d.partner_commander else []) + list(d.mainboard)
+        seat_advs = evaluate_pod_seat_advisories(
+            prof.bracket,
+            seat_audit,
+            all_seat_cards,
+            d.combos,
+            wins=wins[i],
+            games=games,
+            pct_win_before_setup_turns=pct_early,
+            early_wins=early_wins,
+            median_win_turn=med_wt,
+            p25_win_turn=p25_wt,
+            pct_abrupt_wins=abrupt_pct,
+        )
+        seat_adv_lines = [format_advisory_line(a) for a in seat_advs]
+        seat_audit.advisories = seat_advs
+        seat_audit.advisory_warnings = seat_adv_lines
         seat_reports.append(
             PodSeatReport(
                 name=d.name,
@@ -1825,6 +1886,14 @@ def simulate_pod(
                 wins_after_boss_disrupted=wins_after_boss_disrupted[i],
                 win_rate_after_boss_disrupted_pct=round(100.0 * wins_after_boss_disrupted[i] / max(1, boss_disrupted_games[i]), 1),
                 bricked_no_bosses_left_pct=round(100.0 * bricked_games[i] / games, 1),
+                expected_setup_turns=setup_turns,
+                win_turn_histogram=win_hist,
+                pct_win_before_setup_turns=pct_early,
+                p25_win_turn=p25_wt,
+                pct_abrupt_wins=abrupt_pct,
+                audit=seat_audit,
+                advisories=seat_advs,
+                advisory_warnings=seat_adv_lines,
             )
         )
 
@@ -1833,5 +1902,7 @@ def simulate_pod(
         max_turns=max_turns,
         draws=draws,
         median_game_length=float(game_lengths[len(game_lengths) // 2]),
+        bracket=prof.bracket,
+        bracket_label=prof.label,
         seats=seat_reports,
     )
