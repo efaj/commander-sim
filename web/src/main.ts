@@ -1,4 +1,5 @@
 import { clearAllCaches, loadSavedPrefs, savePrefs } from './cache';
+import { CEDH_PRESETS, CEDH_PRESET_BY_ID, POD_LINEUPS } from './cedh-presets';
 import {
   extractArchidektDeckId,
   fetchArchidektParsed,
@@ -9,7 +10,9 @@ import {
 import { initResponsiveNavbar } from './navbar';
 import { COMMANDER_TOOLS } from './tools';
 import type {
+  BracketAdvisory,
   ParsedDeckInput,
+  PodResultPayload,
   SimMetricDelta,
   SimResultPayload,
   SimulationReport,
@@ -192,7 +195,11 @@ function ensureWorker(): Worker {
 }
 
 function callWorker<T>(
-  msg: { type: 'init' } | { type: 'parse'; text: string } | { type: 'simulate'; payloadJson: string },
+  msg:
+    | { type: 'init' }
+    | { type: 'parse'; text: string }
+    | { type: 'simulate'; payloadJson: string }
+    | { type: 'simulate_pod'; payloadJson: string },
 ): Promise<T> {
   const w = ensureWorker();
   const id = workerSeq++;
@@ -230,6 +237,50 @@ function setStatus(text: string, mode: 'idle' | 'running' | 'error'): void {
   runBtn.disabled = mode === 'running';
 }
 
+function getSimMode(): 'single' | 'pod' {
+  const checked = document.querySelector<HTMLInputElement>('input[name="sim_mode"]:checked');
+  return checked?.value === 'pod' ? 'pod' : 'single';
+}
+
+function setSimMode(mode: 'single' | 'pod'): void {
+  const radio = document.querySelector<HTMLInputElement>(`input[name="sim_mode"][value="${mode}"]`);
+  if (radio) radio.checked = true;
+  syncModeVisibility();
+}
+
+function syncModeVisibility(): void {
+  const isPod = getSimMode() === 'pod';
+  byId<HTMLElement>('sim-pod-opponents-card').hidden = !isPod;
+  byId<HTMLButtonElement>('sim-copy-prompt-btn').hidden = isPod;
+  byId<HTMLElement>('sim-prompt-preview-details').hidden = isPod;
+  const btn = byId<HTMLButtonElement>('run-sim-btn');
+  btn.textContent = isPod ? 'Run 4-Seat Pod Simulation' : 'Run Simulation';
+  for (const seat of [2, 3, 4] as const) {
+    const sel = byId<HTMLSelectElement>(`sim-pod-seat-${seat}-select`);
+    const ta = byId<HTMLTextAreaElement>(`sim-pod-seat-${seat}-text`);
+    ta.hidden = sel.value !== 'custom';
+  }
+}
+
+function populatePodSelects(): void {
+  const seat1Sel = byId<HTMLSelectElement>('sim-seat1-preset');
+  seat1Sel.innerHTML =
+    '<option value="">Load cEDH Preset\u2026</option>' +
+    CEDH_PRESETS.map(
+      (p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.shortLabel)} — ${escapeHtml(p.archetype)}</option>`,
+    ).join('');
+
+  const defaults: Record<2 | 3 | 4, string> = { 2: 'blue_farm', 3: 'kinnan', 4: 'tivit' };
+  for (const seat of [2, 3, 4] as const) {
+    const sel = byId<HTMLSelectElement>(`sim-pod-seat-${seat}-select`);
+    sel.innerHTML =
+      CEDH_PRESETS.map(
+        (p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`,
+      ).join('') + '<option value="custom">Custom Decklist / Archidekt URL</option>';
+    sel.value = defaults[seat];
+  }
+}
+
 function syncCompareVisibility(): void {
   const enabled = byId<HTMLInputElement>('sim-enable-b').checked;
   byId<HTMLElement>('sim-source-b-card').hidden = !enabled;
@@ -238,6 +289,7 @@ function syncCompareVisibility(): void {
 
 function persistPrefs(): void {
   savePrefs({
+    mode: getSimMode(),
     deckA: byId<HTMLTextAreaElement>('sim-source-a').value,
     deckB: byId<HTMLTextAreaElement>('sim-source-b').value,
     enableB: byId<HTMLInputElement>('sim-enable-b').checked,
@@ -249,6 +301,12 @@ function persistPrefs(): void {
     oppSpeed: byId<HTMLSelectElement>('sim-opp-speed').value,
     cmdrDisrupt: byId<HTMLInputElement>('sim-cmdr-disrupt').value,
     seed: byId<HTMLInputElement>('sim-seed').value,
+    podSeat2Preset: byId<HTMLSelectElement>('sim-pod-seat-2-select').value,
+    podSeat3Preset: byId<HTMLSelectElement>('sim-pod-seat-3-select').value,
+    podSeat4Preset: byId<HTMLSelectElement>('sim-pod-seat-4-select').value,
+    podSeat2Text: byId<HTMLTextAreaElement>('sim-pod-seat-2-text').value,
+    podSeat3Text: byId<HTMLTextAreaElement>('sim-pod-seat-3-text').value,
+    podSeat4Text: byId<HTMLTextAreaElement>('sim-pod-seat-4-text').value,
   });
 }
 
@@ -265,7 +323,15 @@ function restorePrefs(): void {
   if (p.oppSpeed) byId<HTMLSelectElement>('sim-opp-speed').value = p.oppSpeed;
   if (p.cmdrDisrupt) byId<HTMLInputElement>('sim-cmdr-disrupt').value = p.cmdrDisrupt;
   if (p.seed) byId<HTMLInputElement>('sim-seed').value = p.seed;
+  if (p.podSeat2Preset) byId<HTMLSelectElement>('sim-pod-seat-2-select').value = p.podSeat2Preset;
+  if (p.podSeat3Preset) byId<HTMLSelectElement>('sim-pod-seat-3-select').value = p.podSeat3Preset;
+  if (p.podSeat4Preset) byId<HTMLSelectElement>('sim-pod-seat-4-select').value = p.podSeat4Preset;
+  if (p.podSeat2Text) byId<HTMLTextAreaElement>('sim-pod-seat-2-text').value = p.podSeat2Text;
+  if (p.podSeat3Text) byId<HTMLTextAreaElement>('sim-pod-seat-3-text').value = p.podSeat3Text;
+  if (p.podSeat4Text) byId<HTMLTextAreaElement>('sim-pod-seat-4-text').value = p.podSeat4Text;
+  if (p.mode === 'pod') setSimMode('pod');
   syncCompareVisibility();
+  syncModeVisibility();
 }
 
 function formatVal(val: number, suffix = '', prec = 1): string {
@@ -290,9 +356,30 @@ function readMetric(r: SimulationReport, path: string): number {
   return Number((r as unknown as Record<string, unknown>)[path] ?? 0);
 }
 
+function renderAdvisoryItems(advisories: BracketAdvisory[]): string {
+  if (advisories.length === 0) {
+    return '<span class="muted small">No pacing or soft natural-language advisories triggered.</span>';
+  }
+  return `<ul class="sim-advisory-list">${advisories
+    .map((adv) => {
+      const icon = adv.severity === 'mismatch' ? '\u26a0\ufe0f' : adv.severity === 'caution' ? '\u25b2' : '\u2139\ufe0f';
+      const label = adv.severity.toUpperCase();
+      const sugg = adv.suggested_bracket
+        ? ` <span class="sim-chip">Consider B${adv.suggested_bracket}</span>`
+        : '';
+      return `<li class="sim-advisory-item is-${escapeHtml(adv.severity)}"><span aria-hidden="true">${icon}</span> <strong>[${escapeHtml(label)}] ${escapeHtml(adv.title)}:</strong> ${escapeHtml(adv.detail)}${sugg}</li>`;
+    })
+    .join('')}</ul>`;
+}
+
 function renderResults(payload: SimResultPayload): void {
   lastResult = payload;
   byId<HTMLElement>('sim-results-panel').hidden = false;
+  byId<HTMLElement>('sim-pod-results-wrap').hidden = true;
+  byId<HTMLElement>('sim-metrics-table-wrap').hidden = false;
+  byId<HTMLElement>('sim-audit-details').hidden = false;
+  byId<HTMLButtonElement>('sim-copy-prompt-btn').hidden = false;
+  byId<HTMLElement>('sim-prompt-preview-details').hidden = false;
 
   const deckA = payload.deck_a;
   const deckB = payload.deck_b;
@@ -388,6 +475,37 @@ function renderResults(payload: SimResultPayload): void {
       `;
     })
     .join('');
+
+  const advBox = byId<HTMLElement>('sim-advisory-box');
+  const advisories = rep.advisories ?? audit.advisories ?? [];
+  const setupTurns = rep.expected_setup_turns ?? 0;
+  const histEntries = Object.entries(rep.win_turn_histogram ?? {}).filter(([, pct]) => pct > 0);
+  if (advisories.length > 0 || setupTurns > 0 || histEntries.length > 0) {
+    advBox.hidden = false;
+    const pacingBadge =
+      setupTurns > 0
+        ? `<span class="sim-chip ${(rep.pct_win_before_setup_turns ?? 0) >= 25 ? 'sim-chip-fail' : (rep.pct_win_before_setup_turns ?? 0) >= 12 ? 'sim-chip-warn' : 'sim-chip-pass'}">Early Win &lt; T${setupTurns}: ${formatVal(rep.pct_win_before_setup_turns ?? 0, '%', 1)}</span>`
+        : `<span class="sim-chip">B5: Games can end on any turn</span>`;
+    const histHtml = histEntries.length
+      ? `<div class="sim-turn-bars"><span class="muted small">Win Turn Distribution:</span>${histEntries
+          .map(
+            ([t, pct]) =>
+              `<span class="sim-turn-pill ${setupTurns > 0 && Number(t) < setupTurns ? 'is-early' : ''}">T${escapeHtml(t)}: ${formatVal(pct, '%', 1)}</span>`,
+          )
+          .join('')}</div>`
+      : '';
+    advBox.innerHTML = `
+      <div class="sim-advisory-head">
+        <strong>Dec 14 Advisory Guidance (Soft Expectations &mdash; Does Not Affect Hard Legality)</strong>
+        ${pacingBadge}
+      </div>
+      ${histHtml}
+      ${renderAdvisoryItems(advisories)}
+    `;
+  } else {
+    advBox.hidden = true;
+    advBox.innerHTML = '';
+  }
 
   const diffBox = byId<HTMLElement>('sim-diff-box');
   if (deckB && comp) {
@@ -491,6 +609,108 @@ function renderResults(payload: SimResultPayload): void {
   byId<HTMLTextAreaElement>('sim-prompt-preview').value = payload.agent_prompt_markdown;
 }
 
+function renderPodResults(payload: PodResultPayload): void {
+  lastResult = null;
+  byId<HTMLElement>('sim-results-panel').hidden = false;
+  byId<HTMLElement>('sim-metrics-table-wrap').hidden = true;
+  byId<HTMLElement>('sim-audit-details').hidden = true;
+  byId<HTMLElement>('sim-diff-box').hidden = true;
+  byId<HTMLElement>('sim-advisory-box').hidden = true;
+  byId<HTMLButtonElement>('sim-copy-prompt-btn').hidden = true;
+  byId<HTMLElement>('sim-prompt-preview-details').hidden = true;
+
+  const pod = payload.pod_b ?? payload.pod_a;
+  const s1 = pod.seats[0];
+  byId<HTMLElement>('sim-results-badges').innerHTML = [
+    `<span class="sim-chip">4-Seat Pod &middot; ${escapeHtml(payload.bracket_label)}</span>`,
+    `<span class="sim-chip">${payload.games.toLocaleString()} games &middot; ${payload.max_turns}T cap</span>`,
+    `<span class="sim-chip">Median Length: T${formatVal(pod.median_game_length, '', 0)}</span>`,
+    `<span class="sim-chip">Draws: ${pod.draws}</span>`,
+  ].join('');
+
+  byId<HTMLElement>('sim-kpi-grid').innerHTML = [
+    { label: 'Seat 1 Win Rate', val: formatVal(s1.win_rate_pct, '%', 1), sub: `${s1.wins}/${payload.games} wins` },
+    { label: 'Seat 1 Median Win', val: s1.median_win_turn !== null ? `T${formatVal(s1.median_win_turn, '', 0)}` : '—', sub: `Combo ${s1.combo_wins} · Combat ${s1.combat_wins}` },
+    { label: 'Seat 1 Survival', val: formatVal(s1.survival_pct, '%', 1), sub: `Self losses: ${s1.self_losses}` },
+    { label: 'Counterwars Won', val: formatVal(s1.mean_counterwars_won, '', 2), sub: `Counters cast: ${formatVal(s1.mean_counters_cast, '', 2)}` },
+    { label: 'Mana Drained / Game', val: formatVal(s1.mean_mana_drained, '', 2), sub: `Cards drawn: ${formatVal(s1.mean_cards_drawn, '', 1)}` },
+  ]
+    .map(
+      (k) => `
+      <div class="sim-kpi-card">
+        <div class="sim-kpi-label">${escapeHtml(k.label)}</div>
+        <div class="sim-kpi-value-row"><span class="sim-kpi-value">${escapeHtml(k.val)}</span></div>
+        <div class="sim-kpi-sub">${escapeHtml(k.sub)}</div>
+      </div>`,
+    )
+    .join('');
+
+  const comp = payload.seat_1_comparison;
+  const compBanner = comp
+    ? `<div class="sim-diff-box">
+        <div><strong>Seat 1 A &rarr; B Pod Delta (${comp.total_swaps} swap${comp.total_swaps === 1 ? '' : 's'}, same opponents &amp; RNG seed):</strong>
+          Win Rate ${comp.win_rate_delta >= 0 ? '+' : ''}${comp.win_rate_delta.toFixed(1)}% &middot;
+          Survival ${comp.survival_delta >= 0 ? '+' : ''}${comp.survival_delta.toFixed(1)}% &middot;
+          Counterwars ${comp.counterwars_won_delta >= 0 ? '+' : ''}${comp.counterwars_won_delta.toFixed(2)}
+        </div>
+        <div class="sim-diff-columns">
+          <div><div class="muted small">Cut from Deck A</div><div class="sim-chip-list">${comp.removed_from_a.map((c) => `<span class="sim-chip sim-chip-fail">- ${escapeHtml(c)}</span>`).join('') || '<span class="muted small">None</span>'}</div></div>
+          <div><div class="muted small">Added in Deck B</div><div class="sim-chip-list">${comp.added_in_b.map((c) => `<span class="sim-chip sim-chip-pass">+ ${escapeHtml(c)}</span>`).join('') || '<span class="muted small">None</span>'}</div></div>
+        </div>
+      </div>`
+    : '';
+
+  const rowsHtml = pod.seats
+    .map((seat, idx) => {
+      const legal = seat.audit ? (seat.audit.bracket_legal ?? seat.audit.bracket_3_legal) : true;
+      return `<tr>
+        <th scope="row">Seat ${idx + 1}: ${escapeHtml(seat.name)}</th>
+        <td>${formatVal(seat.win_rate_pct, '%', 1)} (${seat.wins})</td>
+        <td>${seat.median_win_turn !== null ? `T${formatVal(seat.median_win_turn, '', 0)}` : '—'}</td>
+        <td>${seat.combo_wins} / ${seat.combat_wins} / ${seat.alt_wins}</td>
+        <td>${formatVal(seat.survival_pct, '%', 1)}</td>
+        <td>${formatVal(seat.mean_counters_cast, '', 2)} / ${formatVal(seat.mean_counterwars_won, '', 2)}</td>
+        <td>${legal ? '<span class="sim-chip sim-chip-pass">Legal</span>' : '<span class="sim-chip sim-chip-fail">Violation</span>'}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const cardsHtml = pod.seats
+    .map((seat, idx) => {
+      const advs = seat.advisories ?? [];
+      return `<article class="sim-pod-seat-card">
+        <strong>Seat ${idx + 1}: ${escapeHtml(seat.name)}</strong>
+        <div class="muted small">Win Rate ${formatVal(seat.win_rate_pct, '%', 1)} &middot; Early Win ${(seat.expected_setup_turns ?? 0) > 0 ? `&lt;T${seat.expected_setup_turns}: ${formatVal(seat.pct_win_before_setup_turns ?? 0, '%', 1)}` : 'N/A (B5)'}</div>
+        ${renderAdvisoryItems(advs)}
+      </article>`;
+    })
+    .join('');
+
+  const wrap = byId<HTMLElement>('sim-pod-results-wrap');
+  wrap.hidden = false;
+  wrap.innerHTML = `
+    ${compBanner}
+    <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="sim-pod-table-caption">
+      <table class="sim-table">
+        <caption id="sim-pod-table-caption">4-Seat Interactive Pod Results</caption>
+        <thead>
+          <tr>
+            <th scope="col">Seat / Deck</th>
+            <th scope="col">Win Rate</th>
+            <th scope="col">Med Win</th>
+            <th scope="col">Combo / Combat / Alt</th>
+            <th scope="col">Survival</th>
+            <th scope="col">Counters / Wars Won</th>
+            <th scope="col">B${payload.bracket} Legal</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+    <div class="sim-pod-cards">${cardsHtml}</div>
+  `;
+}
+
 async function resolveDeckInput(
   rawText: string,
   label: string,
@@ -520,9 +740,10 @@ async function handleRunSimulation(event: SubmitEvent): Promise<void> {
   event.preventDefault();
   persistPrefs();
 
+  const mode = getSimMode();
   const rawA = byId<HTMLTextAreaElement>('sim-source-a').value.trim();
   if (!rawA) {
-    setStatus('Paste a Commander decklist or Archidekt URL for Deck A first.', 'error');
+    setStatus('Paste a Commander decklist or Archidekt URL for Seat 1 / Deck A first.', 'error');
     return;
   }
   const enableB = byId<HTMLInputElement>('sim-enable-b').checked;
@@ -530,6 +751,7 @@ async function handleRunSimulation(event: SubmitEvent): Promise<void> {
 
   const bracket = Number.parseInt(byId<HTMLSelectElement>('sim-bracket').value, 10) || 3;
   const runs = Number.parseInt(byId<HTMLSelectElement>('sim-runs').value, 10) || 1000;
+  const turns = bracket <= 2 ? 10 : 8;
   const goal = byId<HTMLSelectElement>('sim-goal').value;
   const mustKeep = parseMustKeepCards(byId<HTMLTextAreaElement>('sim-must-keep').value);
   const constraints = byId<HTMLInputElement>('sim-constraints').value.trim();
@@ -555,6 +777,105 @@ async function handleRunSimulation(event: SubmitEvent): Promise<void> {
     const resolvedA = await resolveDeckInput(rawA, 'Deck A', signal);
     const resolvedB = enableB && rawB ? await resolveDeckInput(rawB, 'Deck B', signal) : null;
 
+    if (mode === 'pod') {
+      const oppSeats: Array<{
+        presetId: string;
+        parsed: ParsedDeckInput;
+        deckName: string;
+        isPreset: boolean;
+      }> = [];
+      for (const seat of [2, 3, 4] as const) {
+        const selVal = byId<HTMLSelectElement>(`sim-pod-seat-${seat}-select`).value;
+        if (selVal !== 'custom' && CEDH_PRESET_BY_ID[selVal]) {
+          const preset = CEDH_PRESET_BY_ID[selVal];
+          oppSeats.push({
+            presetId: preset.id,
+            parsed: { commanders: preset.commanders, mainboard: preset.mainboard, explicit_commander: true },
+            deckName: preset.name,
+            isPreset: true,
+          });
+        } else {
+          const rawOpp = byId<HTMLTextAreaElement>(`sim-pod-seat-${seat}-text`).value.trim();
+          if (!rawOpp) {
+            throw new Error(`Seat ${seat} is set to Custom — paste a decklist or Archidekt URL, or pick a cEDH preset.`);
+          }
+          const resolvedOpp = await resolveDeckInput(rawOpp, `Seat ${seat}`, signal);
+          oppSeats.push({ presetId: '', parsed: resolvedOpp.parsed, deckName: resolvedOpp.deckName, isPreset: false });
+        }
+      }
+
+      const allPodNames = [
+        ...resolvedA.parsed.commanders,
+        ...resolvedA.parsed.mainboard,
+        ...(resolvedB ? [...resolvedB.parsed.commanders, ...resolvedB.parsed.mainboard] : []),
+        ...oppSeats.flatMap((o) => [...o.parsed.commanders, ...o.parsed.mainboard]),
+      ];
+      const podCardMap = await resolveScryfallCards(
+        allPodNames,
+        (msg) => setStatus(msg, 'running'),
+        signal,
+      );
+
+      setStatus('Checking Commander Spellbook combos for custom pod seats...', 'running');
+      const [varA, varB, ...varOpps] = await Promise.all([
+        fetchSpellbookVariants(resolvedA.parsed.commanders, resolvedA.parsed.mainboard, signal),
+        resolvedB
+          ? fetchSpellbookVariants(resolvedB.parsed.commanders, resolvedB.parsed.mainboard, signal)
+          : Promise.resolve([]),
+        ...oppSeats.map((o) =>
+          o.isPreset
+            ? Promise.resolve([])
+            : fetchSpellbookVariants(o.parsed.commanders, o.parsed.mainboard, signal),
+        ),
+      ]);
+
+      const podGames = Math.min(1000, runs);
+      const podPayloadJson = JSON.stringify({
+        bracket,
+        runs: podGames,
+        turns: bracket <= 2 ? 10 : 10,
+        seed,
+        seats: [
+          {
+            label: 'Seat 1',
+            deck_name: resolvedA.deckName,
+            explicit_commander: resolvedA.parsed.explicit_commander,
+            commanders: resolveCardListOrThrow(resolvedA.parsed.commanders, podCardMap),
+            mainboard: resolveCardListOrThrow(resolvedA.parsed.mainboard, podCardMap),
+            spellbook_included: varA,
+          },
+          ...oppSeats.map((o, idx) => ({
+            label: `Seat ${idx + 2}`,
+            deck_name: o.deckName,
+            preset_id: o.presetId,
+            explicit_commander: o.parsed.explicit_commander,
+            commanders: resolveCardListOrThrow(o.parsed.commanders, podCardMap),
+            mainboard: resolveCardListOrThrow(o.parsed.mainboard, podCardMap),
+            spellbook_included: varOpps[idx],
+          })),
+        ],
+        seat_1_deck_b: resolvedB
+          ? {
+              label: 'Seat 1 (Deck B)',
+              deck_name: resolvedB.deckName,
+              explicit_commander: resolvedB.parsed.explicit_commander,
+              commanders: resolveCardListOrThrow(resolvedB.parsed.commanders, podCardMap),
+              mainboard: resolveCardListOrThrow(resolvedB.parsed.mainboard, podCardMap),
+              spellbook_included: varB,
+            }
+          : null,
+      });
+
+      setStatus(`Simulating ${podGames.toLocaleString()} 4-seat pod games (Bracket ${bracket})...`, 'running');
+      const podResult = await callWorker<PodResultPayload>({ type: 'simulate_pod', payloadJson: podPayloadJson });
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      setStatus('', 'idle');
+      renderPodResults(podResult);
+      showToast(`Completed ${podGames.toLocaleString()} 4-seat pod games locally.`);
+      byId<HTMLElement>('sim-results-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+
     const allNames = [
       ...resolvedA.parsed.commanders,
       ...resolvedA.parsed.mainboard,
@@ -577,7 +898,7 @@ async function handleRunSimulation(event: SubmitEvent): Promise<void> {
     const payloadJson = JSON.stringify({
       bracket,
       runs,
-      turns: 8,
+      turns,
       seed,
       optimization_goal: goal,
       constraints_note: constraints,
@@ -643,6 +964,50 @@ function wireEvents(): void {
     syncCompareVisibility();
     persistPrefs();
   });
+
+  for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="sim_mode"]')) {
+    radio.addEventListener('change', () => {
+      syncModeVisibility();
+      persistPrefs();
+    });
+  }
+
+  byId<HTMLSelectElement>('sim-seat1-preset').addEventListener('change', (ev) => {
+    const id = (ev.target as HTMLSelectElement).value;
+    const preset = CEDH_PRESET_BY_ID[id];
+    if (preset) {
+      byId<HTMLTextAreaElement>('sim-source-a').value = preset.decklistText;
+      persistPrefs();
+      showToast(`Loaded ${preset.name} into Seat 1.`);
+    }
+  });
+
+  for (const seat of [2, 3, 4] as const) {
+    byId<HTMLSelectElement>(`sim-pod-seat-${seat}-select`).addEventListener('change', () => {
+      syncModeVisibility();
+      persistPrefs();
+    });
+    byId<HTMLTextAreaElement>(`sim-pod-seat-${seat}-text`).addEventListener('change', persistPrefs);
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-pod-lineup]')) {
+    btn.addEventListener('click', () => {
+      const lineupKey = btn.dataset.podLineup || '';
+      if (lineupKey === 'custom') {
+        for (const seat of [2, 3, 4] as const) {
+          byId<HTMLSelectElement>(`sim-pod-seat-${seat}-select`).value = 'custom';
+        }
+      } else {
+        const ids = POD_LINEUPS[lineupKey];
+        if (!ids) return;
+        ids.forEach((pid, i) => {
+          byId<HTMLSelectElement>(`sim-pod-seat-${i + 2}-select`).value = pid;
+        });
+      }
+      syncModeVisibility();
+      persistPrefs();
+    });
+  }
 
   for (const id of [
     'sim-source-a',
@@ -718,6 +1083,7 @@ function wireEvents(): void {
 function boot(): void {
   renderNavbar();
   renderHubCards();
+  populatePodSelects();
   restorePrefs();
   wireEvents();
   initResponsiveNavbar();
