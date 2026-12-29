@@ -510,7 +510,18 @@ def build_agent_optimization_prompt(
     else:
         lines.append("- No major structural or curve bottlenecks triggered; focus on marginal card-quality upgrades.")
 
-    if report.advisory_warnings:
+    if report.criteria_report:
+        lines.append("")
+        lines.append(f"## Bracket {report.bracket} Expectations & Data Fit Scorecard (Dec 14)")
+        if report.bracket_overview:
+            lines.append(report.bracket_overview)
+            lines.append("")
+        for cr in report.criteria_report:
+            lines.append(
+                f"- **[{cr.verdict_label.upper()}] {cr.criterion}:** {cr.evidence} "
+                f"_(Expectation: {cr.expectation})_"
+            )
+    elif report.advisory_warnings:
         lines.append("")
         lines.append("## Dec 14 Soft Guidance & Pacing Advisories (Not Hard Deckbuilding Bans)")
         for adv_line in report.advisory_warnings:

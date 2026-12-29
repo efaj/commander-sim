@@ -10,8 +10,11 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from commander_sim.advisories import (
+    BRACKET_OVERVIEWS,
     EXPECTED_SETUP_TURNS,
     BracketAdvisory,
+    BracketCriterionResult,
+    evaluate_bracket_criteria,
     evaluate_deck_advisories,
     format_advisory_line,
 )
@@ -219,6 +222,8 @@ class BracketAudit(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     advisories: list[BracketAdvisory] = Field(default_factory=list)
     advisory_warnings: list[str] = Field(default_factory=list)
+    bracket_overview: str = ""
+    criteria_report: list[BracketCriterionResult] = Field(default_factory=list)
 
 
 class SimulationReport(BaseModel):
@@ -280,6 +285,8 @@ class SimulationReport(BaseModel):
     pct_abrupt_wins: float = 0.0
     advisories: list[BracketAdvisory] = Field(default_factory=list)
     advisory_warnings: list[str] = Field(default_factory=list)
+    bracket_overview: str = ""
+    criteria_report: list[BracketCriterionResult] = Field(default_factory=list)
 
 
 class _SimCard:
@@ -1067,6 +1074,8 @@ def audit_deck(
     static_advisories = evaluate_deck_advisories(prof.bracket, audit_obj, all_cards, combos)
     audit_obj.advisories = static_advisories
     audit_obj.advisory_warnings = [format_advisory_line(a) for a in static_advisories]
+    audit_obj.bracket_overview = BRACKET_OVERVIEWS.get(prof.bracket, BRACKET_OVERVIEWS[3])["overview"]
+    audit_obj.criteria_report = evaluate_bracket_criteria(prof.bracket, audit_obj, all_cards, combos)
     return audit_obj
 
 
@@ -7510,8 +7519,10 @@ def simulate_deck(
     )
     pct_wincon_t8 = round(100.0 * wincon_ready_t8 / runs, 1)
     pct_wbl_t6 = round(100.0 * win_before_loss_t6 / runs, 1)
+    overview_text = BRACKET_OVERVIEWS.get(prof.bracket, BRACKET_OVERVIEWS[3])["overview"]
     advisories: list[BracketAdvisory] = []
     advisory_warnings: list[str] = []
+    criteria_report: list[BracketCriterionResult] = []
     if not skip_audit:
         all_raw_cards = [*cmdrs_raw, *mainboard]
         advisories = evaluate_deck_advisories(
@@ -7528,8 +7539,35 @@ def simulate_deck(
             pct_win_before_loss_by_t6=pct_wbl_t6,
         )
         advisory_warnings = [format_advisory_line(a) for a in advisories]
+        criteria_report = evaluate_bracket_criteria(
+            prof.bracket,
+            audit,
+            all_raw_cards,
+            combos,
+            runs=runs,
+            turns=turns,
+            pct_win_before_setup_turns=pct_win_before_setup,
+            total_win_rate_pct=total_win_rate_pct,
+            median_win_turn=median_win_turn,
+            p25_win_turn=p25_win_turn,
+            pct_abrupt_wins=pct_abrupt_wins,
+            mean_board_power_t6=_mean(board_power_t6_all),
+            mean_tokens_by_t6=_mean(tokens_t6_all),
+            mean_total_opp_life_t8=_mean(total_opp_life_t8_all),
+            mean_mana_t2=_mean(mana_by_turn[2]),
+            mean_mana_t4=_mean(mana_by_turn[4]),
+            mean_disruptions_by_t6=_mean(disruptions_t6_all),
+            pct_survived_by_t4=round(100.0 * survived_by_t4 / runs, 1),
+            pct_survived_by_t6=round(100.0 * survived_by_t6 / runs, 1),
+            pct_wincon_ready_by_t4=round(100.0 * wincon_ready_t4 / runs, 1),
+            pct_wincon_ready_by_t6=round(100.0 * wincon_ready_t6 / runs, 1),
+            pct_wincon_ready_by_t8=pct_wincon_t8,
+            pct_win_before_loss_by_t6=pct_wbl_t6,
+        )
         audit.advisories = advisories
         audit.advisory_warnings = advisory_warnings
+        audit.bracket_overview = overview_text
+        audit.criteria_report = criteria_report
 
     return SimulationReport(
         commander_name=" // ".join(c.name for c in cmdrs),
@@ -7588,6 +7626,8 @@ def simulate_deck(
         pct_abrupt_wins=pct_abrupt_wins,
         advisories=advisories,
         advisory_warnings=advisory_warnings,
+        bracket_overview=overview_text,
+        criteria_report=criteria_report,
     )
 
 

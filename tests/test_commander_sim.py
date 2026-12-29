@@ -1031,3 +1031,93 @@ def test_cedh_pillar_presets_and_browser_pod_bridge() -> None:
     assert len(r1["pod_a"]["seats"]) == 4
     assert r1["seat_1_comparison"]["total_swaps"] == 0
     assert r1["pod_a"]["seats"][0]["expected_setup_turns"] == 7
+
+
+def test_bracket_criteria_scorecard_fulfills_and_fails_with_evidence() -> None:
+    """Verify the 5-criterion Dec 14 scorecard explains expectations and backs every verdict with data."""
+    from commander_sim import BRACKET_OVERVIEWS, BracketCriterionResult, evaluate_bracket_criteria
+    from commander_sim.browser_entry import run_browser_pod_simulation_json
+
+    assert set(BRACKET_OVERVIEWS.keys()) == {1, 2, 3, 4, 5}
+    cmdrs, main = _sample_deck_dicts()
+    cmdr_p = profile_card(cmdrs[0], is_commander=True)
+    main_p = [profile_card(c, is_commander=False) for c in main]
+
+    # Single-deck simulation populates all 5 criteria with overview & evidence
+    rep_b3 = simulate_deck(cmdr_p, main_p, runs=250, turns=8, seed=42, bracket=3)
+    assert rep_b3.bracket_overview
+    assert len(rep_b3.criteria_report) == 5
+    expected_ids = {
+        "deck_restrictions",
+        "setup_turns",
+        "win_style",
+        "table_pressure",
+        "velocity_and_turns",
+    }
+    assert {c.id for c in rep_b3.criteria_report} == expected_ids
+    for cr in rep_b3.criteria_report:
+        assert isinstance(cr, BracketCriterionResult)
+        assert cr.expectation
+        assert cr.evidence
+        assert cr.verdict_label
+    by_id = {c.id: c for c in rep_b3.criteria_report}
+    assert by_id["deck_restrictions"].status == "pass"
+    assert by_id["setup_turns"].status == "pass"
+    assert "0.0%" in by_id["setup_turns"].evidence or "%" in by_id["setup_turns"].evidence
+
+    # Fast combo deck fails Bracket 3 setup_turns and win_style with concrete evidence & B4 suggestion
+    b3_audit = audit_deck(cmdr_p, main_p, bracket=3)
+    fast_criteria = evaluate_bracket_criteria(
+        3,
+        b3_audit,
+        [cmdr_p, *main_p],
+        None,
+        runs=500,
+        turns=8,
+        pct_win_before_setup_turns=34.0,
+        total_win_rate_pct=62.0,
+        median_win_turn=6.0,
+        p25_win_turn=5.0,
+        pct_abrupt_wins=82.0,
+        mean_board_power_t6=4.0,
+    )
+    f_by_id = {c.id: c for c in fast_criteria}
+    assert f_by_id["setup_turns"].status == "fail"
+    assert "34.0%" in f_by_id["setup_turns"].evidence
+    assert f_by_id["setup_turns"].suggested_bracket == 4
+    assert f_by_id["win_style"].status == "fail"
+    assert "82%" in f_by_id["win_style"].evidence
+
+    # Prompt export includes the structured 5-criterion scorecard
+    prompt = build_agent_optimization_prompt(cmdr_p, main_p, rep_b3, optimization_goal="b3_strict")
+    assert "Bracket 3 Expectations & Data Fit Scorecard" in prompt
+    assert "Card & Combo Restrictions" in prompt
+
+    # 4-seat pod simulation populates bracket_overview and 5 criteria per seat
+    seat_payload = {
+        "label": "Seat",
+        "deck_name": "Sample",
+        "commanders": cmdrs,
+        "mainboard": main,
+        "explicit_commander": True,
+        "spellbook_included": [],
+    }
+    pod_res = json.loads(
+        run_browser_pod_simulation_json(
+            json.dumps(
+                {
+                    "bracket": 3,
+                    "runs": 100,
+                    "turns": 6,
+                    "seed": 7,
+                    "seats": [
+                        {**seat_payload, "deck_name": f"Seat {i}"}
+                        for i in range(1, 5)
+                    ],
+                }
+            )
+        )
+    )
+    assert pod_res["pod_a"]["bracket_overview"]
+    for seat in pod_res["pod_a"]["seats"]:
+        assert len(seat["criteria_report"]) == 5

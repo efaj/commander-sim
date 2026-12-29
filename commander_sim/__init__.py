@@ -1,10 +1,15 @@
 """Mechanics-aware MTG Commander Monte Carlo simulator & Bracket 2-5 auditor."""
 
 from commander_sim.advisories import (
+    BRACKET_OVERVIEWS,
     EXPECTED_SETUP_TURNS,
     BracketAdvisory,
+    BracketCriterionResult,
+    CriterionStatus,
+    evaluate_bracket_criteria,
     evaluate_deck_advisories,
     evaluate_pod_seat_advisories,
+    evaluate_pod_seat_criteria,
     format_advisory_line,
 )
 from commander_sim.cedh_presets import (
@@ -47,9 +52,11 @@ from commander_sim.simulator import (
 from commander_sim.tagger import CardProfile, allowed_color_identity, profile_card
 
 __all__ = [
+    "BRACKET_OVERVIEWS",
     "BRACKET_PROFILES",
     "BracketAdvisory",
     "BracketAudit",
+    "BracketCriterionResult",
     "BracketProfile",
     "CEDH_PILLAR_PRESETS",
     "CEDH_POD_LINEUPS",
@@ -57,6 +64,7 @@ __all__ = [
     "CedhPresetDeck",
     "ComboLine",
     "ComboPiece",
+    "CriterionStatus",
     "DeckParseError",
     "EXPECTED_SETUP_TURNS",
     "METRIC_COMPARE_SPEC",
@@ -73,8 +81,10 @@ __all__ = [
     "canonical_deck_hash",
     "compute_card_diff",
     "compute_sim_comparison_from_names",
+    "evaluate_bracket_criteria",
     "evaluate_deck_advisories",
     "evaluate_pod_seat_advisories",
+    "evaluate_pod_seat_criteria",
     "extract_all_names",
     "filter_combos_for_deck",
     "format_advisory_line",

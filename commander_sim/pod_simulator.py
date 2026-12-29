@@ -9,9 +9,12 @@ import random
 from pydantic import BaseModel, Field
 
 from commander_sim.advisories import (
+    BRACKET_OVERVIEWS,
     EXPECTED_SETUP_TURNS,
     BracketAdvisory,
+    BracketCriterionResult,
     evaluate_pod_seat_advisories,
+    evaluate_pod_seat_criteria,
     format_advisory_line,
 )
 from commander_sim.combo_models import ComboLine
@@ -61,6 +64,8 @@ class PodSeatReport(BaseModel):
     audit: BracketAudit | None = None
     advisories: list[BracketAdvisory] = Field(default_factory=list)
     advisory_warnings: list[str] = Field(default_factory=list)
+    bracket_overview: str = ""
+    criteria_report: list[BracketCriterionResult] = Field(default_factory=list)
 
 
 class PodSimulationReport(BaseModel):
@@ -72,6 +77,7 @@ class PodSimulationReport(BaseModel):
     median_game_length: float
     bracket: int = 5
     bracket_label: str = "Bracket 5 (Unlimited)"
+    bracket_overview: str = ""
     seats: list[PodSeatReport]
 
 
@@ -1818,6 +1824,7 @@ def simulate_pod(
     game_lengths.sort()
     prof = BRACKET_PROFILES.get(bracket, BRACKET_PROFILES[5])
     setup_turns = EXPECTED_SETUP_TURNS.get(prof.bracket, 0)
+    overview_text = BRACKET_OVERVIEWS.get(prof.bracket, BRACKET_OVERVIEWS[5])["overview"]
     seat_reports: list[PodSeatReport] = []
     for i, d in enumerate(decks):
         wt = sorted(win_turns[i])
@@ -1861,8 +1868,30 @@ def simulate_pod(
             pct_abrupt_wins=abrupt_pct,
         )
         seat_adv_lines = [format_advisory_line(a) for a in seat_advs]
+        seat_criteria = evaluate_pod_seat_criteria(
+            prof.bracket,
+            seat_audit,
+            all_seat_cards,
+            d.combos,
+            wins=wins[i],
+            games=games,
+            combo_wins=combo_wins[i],
+            combat_wins=combat_wins[i],
+            alt_wins=alt_wins[i],
+            mean_damage_dealt=round(dmg_totals[i] / games, 1),
+            mean_counters_cast=round(counters_totals[i] / games, 2),
+            mean_counterwars_won=round(counterwars_totals[i] / games, 2),
+            survival_pct=round(100.0 * survived_end[i] / games, 1),
+            pct_win_before_setup_turns=pct_early,
+            early_wins=early_wins,
+            median_win_turn=med_wt,
+            p25_win_turn=p25_wt,
+            pct_abrupt_wins=abrupt_pct,
+        )
         seat_audit.advisories = seat_advs
         seat_audit.advisory_warnings = seat_adv_lines
+        seat_audit.bracket_overview = overview_text
+        seat_audit.criteria_report = seat_criteria
         seat_reports.append(
             PodSeatReport(
                 name=d.name,
@@ -1894,6 +1923,8 @@ def simulate_pod(
                 audit=seat_audit,
                 advisories=seat_advs,
                 advisory_warnings=seat_adv_lines,
+                bracket_overview=overview_text,
+                criteria_report=seat_criteria,
             )
         )
 
@@ -1904,5 +1935,6 @@ def simulate_pod(
         median_game_length=float(game_lengths[len(game_lengths) // 2]),
         bracket=prof.bracket,
         bracket_label=prof.label,
+        bracket_overview=overview_text,
         seats=seat_reports,
     )
