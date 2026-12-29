@@ -10,7 +10,7 @@ import {
 import { initResponsiveNavbar } from './navbar';
 import { COMMANDER_TOOLS } from './tools';
 import type {
-  BracketAdvisory,
+  BracketCriterionResult,
   ParsedDeckInput,
   PodResultPayload,
   SimMetricDelta,
@@ -356,18 +356,73 @@ function readMetric(r: SimulationReport, path: string): number {
   return Number((r as unknown as Record<string, unknown>)[path] ?? 0);
 }
 
-function renderAdvisoryItems(advisories: BracketAdvisory[]): string {
-  if (advisories.length === 0) {
-    return '<span class="muted small">No pacing or soft natural-language advisories triggered.</span>';
+function summarizeCriteriaBadge(criteria: BracketCriterionResult[], bracket: number): {
+  html: string;
+  stateClass: string;
+} {
+  if (criteria.length === 0) {
+    return { html: '', stateClass: '' };
   }
-  return `<ul class="sim-advisory-list">${advisories
-    .map((adv) => {
-      const icon = adv.severity === 'mismatch' ? '\u26a0\ufe0f' : adv.severity === 'caution' ? '\u25b2' : '\u2139\ufe0f';
-      const label = adv.severity.toUpperCase();
-      const sugg = adv.suggested_bracket
-        ? ` <span class="sim-chip">Consider B${adv.suggested_bracket}</span>`
+  const passCount = criteria.filter((c) => c.status === 'pass').length;
+  const failCount = criteria.filter((c) => c.status === 'fail').length;
+  const cautionCount = criteria.filter((c) => c.status === 'caution').length;
+  if (failCount > 0) {
+    return {
+      html: `<span class="sim-chip sim-chip-fail">${passCount}/${criteria.length} Met &middot; ${failCount} Exceed${failCount === 1 ? 's' : ''} Bracket ${bracket}</span>`,
+      stateClass: 'is-has-fail',
+    };
+  }
+  if (cautionCount > 0) {
+    return {
+      html: `<span class="sim-chip sim-chip-warn">${passCount}/${criteria.length} Met &middot; ${cautionCount} Rule 0 Heads-Up</span>`,
+      stateClass: 'is-has-caution',
+    };
+  }
+  return {
+    html: `<span class="sim-chip sim-chip-pass">${passCount}/${criteria.length} Bracket ${bracket} Expectations Met</span>`,
+    stateClass: 'is-all-pass',
+  };
+}
+
+function renderCriteriaList(criteria: BracketCriterionResult[], compact = false): string {
+  if (criteria.length === 0) {
+    return '<span class="muted small">Run a simulation to evaluate each Bracket expectation with your deck&rsquo;s data.</span>';
+  }
+  return `<ul class="sim-criteria-list${compact ? ' is-compact' : ''}">${criteria
+    .map((cr) => {
+      const icon =
+        cr.status === 'pass'
+          ? '\u2713'
+          : cr.status === 'fail'
+            ? '\u26a0\ufe0f'
+            : cr.status === 'caution'
+              ? '\u25b2'
+              : '\u2139\ufe0f';
+      const chipCls =
+        cr.status === 'pass'
+          ? 'sim-chip-pass'
+          : cr.status === 'fail'
+            ? 'sim-chip-fail'
+            : cr.status === 'caution'
+              ? 'sim-chip-warn'
+              : '';
+      const sugg = cr.suggested_bracket
+        ? ` <span class="sim-chip">Consider Bracket ${cr.suggested_bracket}</span>`
         : '';
-      return `<li class="sim-advisory-item is-${escapeHtml(adv.severity)}"><span aria-hidden="true">${icon}</span> <strong>[${escapeHtml(label)}] ${escapeHtml(adv.title)}:</strong> ${escapeHtml(adv.detail)}${sugg}</li>`;
+      const expHtml = compact
+        ? ''
+        : `<div class="sim-criterion-expectation"><strong>Expectation:</strong> ${escapeHtml(cr.expectation)}</div>`;
+      return `<li class="sim-criterion-card is-${escapeHtml(cr.status)}">
+        <div class="sim-criterion-head">
+          <strong>${escapeHtml(cr.criterion)}</strong>
+          <span class="sim-chip-list">
+            <span class="sim-chip ${chipCls}"><span aria-hidden="true">${icon}</span> ${escapeHtml(cr.verdict_label)}</span>
+            ${sugg}
+          </span>
+        </div>
+        ${expHtml}
+        <div class="sim-criterion-evidence"><strong>Your data:</strong> ${escapeHtml(cr.evidence)}</div>
+      </li>`;
     })
     .join('')}</ul>`;
 }
@@ -477,35 +532,34 @@ function renderResults(payload: SimResultPayload): void {
     .join('');
 
   const advBox = byId<HTMLElement>('sim-advisory-box');
-  const advisories = rep.advisories ?? audit.advisories ?? [];
+  const criteria = rep.criteria_report ?? audit.criteria_report ?? [];
+  const overviewText = rep.bracket_overview || audit.bracket_overview || '';
   const setupTurns = rep.expected_setup_turns ?? 0;
   const histEntries = Object.entries(rep.win_turn_histogram ?? {}).filter(([, pct]) => pct > 0);
-  if (advisories.length > 0 || setupTurns > 0 || histEntries.length > 0) {
-    advBox.hidden = false;
-    const pacingBadge =
-      setupTurns > 0
-        ? `<span class="sim-chip ${(rep.pct_win_before_setup_turns ?? 0) >= 25 ? 'sim-chip-fail' : (rep.pct_win_before_setup_turns ?? 0) >= 12 ? 'sim-chip-warn' : 'sim-chip-pass'}">Early Win &lt; T${setupTurns}: ${formatVal(rep.pct_win_before_setup_turns ?? 0, '%', 1)}</span>`
-        : `<span class="sim-chip">B5: Games can end on any turn</span>`;
-    const histHtml = histEntries.length
-      ? `<div class="sim-turn-bars"><span class="muted small">Win Turn Distribution:</span>${histEntries
-          .map(
-            ([t, pct]) =>
-              `<span class="sim-turn-pill ${setupTurns > 0 && Number(t) < setupTurns ? 'is-early' : ''}">T${escapeHtml(t)}: ${formatVal(pct, '%', 1)}</span>`,
-          )
-          .join('')}</div>`
-      : '';
-    advBox.innerHTML = `
-      <div class="sim-advisory-head">
-        <strong>Dec 14 Advisory Guidance (Soft Expectations &mdash; Does Not Affect Hard Legality)</strong>
-        ${pacingBadge}
-      </div>
-      ${histHtml}
-      ${renderAdvisoryItems(advisories)}
-    `;
-  } else {
-    advBox.hidden = true;
-    advBox.innerHTML = '';
-  }
+  const summary = summarizeCriteriaBadge(criteria, rep.bracket);
+  advBox.hidden = false;
+  advBox.className = `sim-advisory-box ${summary.stateClass}`.trim();
+  const pacingBadge =
+    setupTurns > 0
+      ? `<span class="sim-chip ${(rep.pct_win_before_setup_turns ?? 0) >= 25 ? 'sim-chip-fail' : (rep.pct_win_before_setup_turns ?? 0) >= 12 ? 'sim-chip-warn' : 'sim-chip-pass'}">Early Win &lt; T${setupTurns}: ${formatVal(rep.pct_win_before_setup_turns ?? 0, '%', 1)}</span>`
+      : `<span class="sim-chip">B5: Games can end on any turn</span>`;
+  const histHtml = histEntries.length
+    ? `<div class="sim-turn-bars"><span class="muted small">Win Turn Distribution:</span>${histEntries
+        .map(
+          ([t, pct]) =>
+            `<span class="sim-turn-pill ${setupTurns > 0 && Number(t) < setupTurns ? 'is-early' : ''}">T${escapeHtml(t)}: ${formatVal(pct, '%', 1)}</span>`,
+        )
+        .join('')}</div>`
+    : `<div class="sim-turn-bars"><span class="muted small">Win Turn Distribution: 0.0% of ${payload.runs.toLocaleString()} games ended within ${payload.turns} turns.</span></div>`;
+  advBox.innerHTML = `
+    <div class="sim-advisory-head">
+      <strong>Bracket ${rep.bracket} Fit &amp; Pregame Expectations${deckB ? ' (Deck B &mdash; Candidate)' : ''}</strong>
+      <div class="sim-chip-list">${summary.html}${pacingBadge}</div>
+    </div>
+    ${overviewText ? `<p class="sim-bracket-overview">${escapeHtml(overviewText)}</p>` : ''}
+    ${histHtml}
+    ${renderCriteriaList(criteria, false)}
+  `;
 
   const diffBox = byId<HTMLElement>('sim-diff-box');
   if (deckB && comp) {
@@ -677,18 +731,26 @@ function renderPodResults(payload: PodResultPayload): void {
 
   const cardsHtml = pod.seats
     .map((seat, idx) => {
-      const advs = seat.advisories ?? [];
+      const criteria = seat.criteria_report ?? [];
+      const summary = summarizeCriteriaBadge(criteria, payload.bracket);
       return `<article class="sim-pod-seat-card">
-        <strong>Seat ${idx + 1}: ${escapeHtml(seat.name)}</strong>
+        <div class="sim-advisory-head">
+          <strong>Seat ${idx + 1}: ${escapeHtml(seat.name)}</strong>
+          ${summary.html}
+        </div>
         <div class="muted small">Win Rate ${formatVal(seat.win_rate_pct, '%', 1)} &middot; Early Win ${(seat.expected_setup_turns ?? 0) > 0 ? `&lt;T${seat.expected_setup_turns}: ${formatVal(seat.pct_win_before_setup_turns ?? 0, '%', 1)}` : 'N/A (B5)'}</div>
-        ${renderAdvisoryItems(advs)}
+        ${renderCriteriaList(criteria, true)}
       </article>`;
     })
     .join('');
 
+  const overviewBanner = pod.bracket_overview
+    ? `<p class="sim-bracket-overview" style="margin-block-end:0.75rem;"><strong>Bracket ${payload.bracket} Expectations:</strong> ${escapeHtml(pod.bracket_overview)}</p>`
+    : '';
   const wrap = byId<HTMLElement>('sim-pod-results-wrap');
   wrap.hidden = false;
   wrap.innerHTML = `
+    ${overviewBanner}
     ${compBanner}
     <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="sim-pod-table-caption">
       <table class="sim-table">
