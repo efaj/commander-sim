@@ -22,9 +22,9 @@ export const COMMANDER_TOOLS: CommanderToolLink[] = [
     external: false,
     ctaLabel: 'Open Simulator',
     highlights: [
-      'Brackets 2, 3, 4 & 5 presets + pod tuning',
-      'Side-by-side A/B card swap delta table',
-      'Scryfall & Spellbook cached locally in IndexedDB',
+      'Brackets 1–5 Dec 14 auditor & setup-turn pacing advisories',
+      '4-Seat Interactive Pod simulator + cEDH pillar presets',
+      'Side-by-side A/B card swap delta table & IndexedDB caching',
     ],
   },
   {

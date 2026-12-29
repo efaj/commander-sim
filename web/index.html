@@ -71,20 +71,39 @@
         <div class="sim-header">
           <div>
             <h1 id="sim-heading">Commander Deck Simulator</h1>
-            <p>Mechanics-aware Monte Carlo playtester, Bracket 2&ndash;5 auditor, A/B swap diffing &amp; AI optimization prompt builder.</p>
+            <p>Mechanics-aware Monte Carlo playtester, 4-seat interactive pod simulator, Dec 14 Bracket 1&ndash;5 auditor &amp; AI optimization prompt builder.</p>
           </div>
           <button id="sim-clear-cache-btn" class="btn btn-sm" type="button">Clear Local Cache</button>
         </div>
 
         <form id="sim-form" class="sim-form">
+          <fieldset class="sim-mode-fieldset">
+            <legend class="field-label">Simulation Mode</legend>
+            <div class="sim-mode-options">
+              <label class="sim-mode-option">
+                <input type="radio" name="sim_mode" value="single" checked />
+                <span>Single Deck / A&ndash;B Environment</span>
+              </label>
+              <label class="sim-mode-option">
+                <input type="radio" name="sim_mode" value="pod" />
+                <span>4-Seat Interactive Pod (cEDH Presets or Custom Lists)</span>
+              </label>
+            </div>
+          </fieldset>
+
           <div id="sim-sources-grid" class="sim-sources-grid">
             <div class="sim-source-card">
               <div class="sim-source-head">
-                <label class="field-label" for="sim-source-a">Deck A (Baseline — Decklist or Archidekt URL)</label>
-                <label class="switch-label">
-                  <input id="sim-enable-b" type="checkbox" />
-                  <span>Compare Deck B</span>
-                </label>
+                <label class="field-label" for="sim-source-a">Seat 1 / Deck A (Baseline &mdash; Decklist or Archidekt URL)</label>
+                <div class="sim-toolbar-row">
+                  <select id="sim-seat1-preset" class="sim-inline-select" aria-label="Load preset into Seat 1">
+                    <option value="">Load cEDH Preset&hellip;</option>
+                  </select>
+                  <label class="switch-label">
+                    <input id="sim-enable-b" type="checkbox" />
+                    <span>Compare Deck B</span>
+                  </label>
+                </div>
               </div>
               <textarea
                 id="sim-source-a"
@@ -109,15 +128,50 @@
             </div>
           </div>
 
+          <div id="sim-pod-opponents-card" class="sim-settings-card" hidden>
+            <div class="sim-source-head">
+              <strong>Pod Opponents (Seats 2, 3 &amp; 4)</strong>
+              <div class="sim-toolbar-row">
+                <button type="button" class="btn btn-sm" data-pod-lineup="cedh_midrange_meta">cEDH Meta Pod</button>
+                <button type="button" class="btn btn-sm" data-pod-lineup="cedh_turbo_race">cEDH Turbo Pod</button>
+                <button type="button" class="btn btn-sm" data-pod-lineup="custom">Custom Playgroup Pod</button>
+              </div>
+            </div>
+            <div class="sim-pod-grid">
+              <div class="sim-pod-seat">
+                <label class="field" for="sim-pod-seat-2-select">
+                  <span class="field-label">Seat 2 Opponent</span>
+                  <select id="sim-pod-seat-2-select"></select>
+                </label>
+                <textarea id="sim-pod-seat-2-text" rows="5" hidden placeholder="Paste Seat 2 decklist or Archidekt URL..."></textarea>
+              </div>
+              <div class="sim-pod-seat">
+                <label class="field" for="sim-pod-seat-3-select">
+                  <span class="field-label">Seat 3 Opponent</span>
+                  <select id="sim-pod-seat-3-select"></select>
+                </label>
+                <textarea id="sim-pod-seat-3-text" rows="5" hidden placeholder="Paste Seat 3 decklist or Archidekt URL..."></textarea>
+              </div>
+              <div class="sim-pod-seat">
+                <label class="field" for="sim-pod-seat-4-select">
+                  <span class="field-label">Seat 4 Opponent</span>
+                  <select id="sim-pod-seat-4-select"></select>
+                </label>
+                <textarea id="sim-pod-seat-4-text" rows="5" hidden placeholder="Paste Seat 4 decklist or Archidekt URL..."></textarea>
+              </div>
+            </div>
+          </div>
+
           <div class="sim-settings-card">
             <div class="sim-settings-grid">
               <label class="field">
                 <span class="field-label">Target Pod Bracket</span>
                 <select id="sim-bracket">
-                  <option value="2">Bracket 2 &mdash; Battlecruiser</option>
-                  <option value="3" selected>Bracket 3 &mdash; Clash</option>
-                  <option value="4">Bracket 4 &mdash; High Power</option>
-                  <option value="5">Bracket 5 &mdash; cEDH</option>
+                  <option value="1">Bracket 1 &mdash; Exhibition (~9T)</option>
+                  <option value="2">Bracket 2 &mdash; Battlecruiser (~8T)</option>
+                  <option value="3" selected>Bracket 3 &mdash; Clash (~7T)</option>
+                  <option value="4">Bracket 4 &mdash; High-Power (~5T)</option>
+                  <option value="5">Bracket 5 &mdash; Unlimited / cEDH</option>
                 </select>
               </label>
 
@@ -133,6 +187,7 @@
               <label class="field">
                 <span class="field-label">AI Prompt Optimization Goal</span>
                 <select id="sim-goal">
+                  <option value="b1_exhibition">Bracket 1 Exhibition (Theme &amp; Flavor)</option>
                   <option value="b2_battlecruiser">Bracket 2 Battlecruiser</option>
                   <option value="b3_strict" selected>Bracket 3 Strict</option>
                   <option value="b3_anti_meta">Bracket 3 Anti-Meta (vs B4/B5)</option>
@@ -218,7 +273,10 @@
           </div>
 
           <div id="sim-kpi-grid" class="sim-kpi-grid"></div>
+          <div id="sim-advisory-box" class="sim-advisory-box" hidden></div>
           <div id="sim-diff-box" class="sim-diff-box" hidden></div>
+
+          <div id="sim-pod-results-wrap" hidden></div>
 
           <div id="sim-metrics-table-wrap" class="table-wrapper" tabindex="0" role="region" aria-labelledby="sim-table-caption"></div>
 

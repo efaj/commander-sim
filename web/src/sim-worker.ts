@@ -15,7 +15,8 @@ interface PyodideInterface {
 type WorkerRequest =
   | { id: number; type: 'init' }
   | { id: number; type: 'parse'; text: string }
-  | { id: number; type: 'simulate'; payloadJson: string };
+  | { id: number; type: 'simulate'; payloadJson: string }
+  | { id: number; type: 'simulate_pod'; payloadJson: string };
 
 let pyodideReady: Promise<PyodideInterface> | null = null;
 
@@ -46,7 +47,11 @@ async function ensurePyodide(): Promise<PyodideInterface> {
 import sys
 if "." not in sys.path:
     sys.path.insert(0, ".")
-from commander_sim.browser_entry import parse_deck_input_json, run_browser_simulation_json
+from commander_sim.browser_entry import (
+    parse_deck_input_json,
+    run_browser_pod_simulation_json,
+    run_browser_simulation_json,
+)
 `);
     postStatus('Simulator runtime ready.');
     return py;
@@ -74,6 +79,12 @@ self.addEventListener('message', async (event: MessageEvent<WorkerRequest>) => {
     if (msg.type === 'simulate') {
       py.globals.set('_cs_payload_json', msg.payloadJson);
       const out = String(await py.runPythonAsync('run_browser_simulation_json(_cs_payload_json)'));
+      self.postMessage({ id: msg.id, type: 'result', data: JSON.parse(out) });
+      return;
+    }
+    if (msg.type === 'simulate_pod') {
+      py.globals.set('_cs_payload_json', msg.payloadJson);
+      const out = String(await py.runPythonAsync('run_browser_pod_simulation_json(_cs_payload_json)'));
       self.postMessage({ id: msg.id, type: 'result', data: JSON.parse(out) });
       return;
     }

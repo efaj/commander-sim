@@ -32,8 +32,18 @@ export interface ComboLine {
   produces: string[];
 }
 
+export interface BracketAdvisory {
+  code: string;
+  severity: 'info' | 'caution' | 'mismatch';
+  category: 'pacing' | 'telegraphing' | 'extra_turns' | 'stax_pressure' | 'consistency' | 'readiness';
+  title: string;
+  detail: string;
+  suggested_bracket?: number | null;
+}
+
 export interface BracketAudit {
-  bracket: number;
+  bracket?: number;
+  target_bracket?: number;
   bracket_legal?: boolean;
   bracket_3_legal: boolean;
   game_changer_count: number;
@@ -49,6 +59,8 @@ export interface BracketAudit {
   draw_engine_count: number;
   detected_archetypes: string[];
   warnings: string[];
+  advisories?: BracketAdvisory[];
+  advisory_warnings?: string[];
 }
 
 export interface SimulationReport {
@@ -74,6 +86,15 @@ export interface SimulationReport {
   mean_disruptions_by_t6: number;
   mean_dead_cards_in_hand_t4: number;
   mean_basic_fails_to_find: number;
+  expected_setup_turns?: number;
+  win_turn_histogram?: Record<string, number>;
+  total_win_rate_pct?: number;
+  pct_win_before_setup_turns?: number;
+  median_win_turn?: number | null;
+  p25_win_turn?: number | null;
+  pct_abrupt_wins?: number;
+  advisories?: BracketAdvisory[];
+  advisory_warnings?: string[];
   audit: BracketAudit;
 }
 
@@ -120,7 +141,66 @@ export interface SimResultPayload {
   agent_prompt_markdown: string;
 }
 
+export interface PodSeatReport {
+  name: string;
+  wins: number;
+  win_rate_pct: number;
+  combo_wins: number;
+  combat_wins: number;
+  alt_wins: number;
+  median_win_turn: number | null;
+  survival_pct: number;
+  self_losses: number;
+  mean_mana_drained: number;
+  mean_counters_cast: number;
+  mean_counterwars_won: number;
+  mean_cards_drawn: number;
+  mean_damage_dealt: number;
+  expected_setup_turns?: number;
+  win_turn_histogram?: Record<string, number>;
+  pct_win_before_setup_turns?: number;
+  p25_win_turn?: number | null;
+  pct_abrupt_wins?: number;
+  audit?: BracketAudit | null;
+  advisories?: BracketAdvisory[];
+  advisory_warnings?: string[];
+}
+
+export interface PodSimulationReport {
+  games: number;
+  max_turns: number;
+  draws: number;
+  median_game_length: number;
+  bracket: number;
+  bracket_label: string;
+  seats: PodSeatReport[];
+}
+
+export interface PodSeatComparison {
+  removed_from_a: string[];
+  added_in_b: string[];
+  unchanged_count: number;
+  total_swaps: number;
+  win_rate_delta: number;
+  median_win_turn_delta: number | null;
+  survival_delta: number;
+  counterwars_won_delta: number;
+}
+
+export interface PodResultPayload {
+  mode: 'pod';
+  bracket: number;
+  bracket_label: string;
+  games: number;
+  max_turns: number;
+  seed: number;
+  pod_a: PodSimulationReport;
+  pod_b: PodSimulationReport | null;
+  seat_1_comparison: PodSeatComparison | null;
+}
+
 export interface SavedSimPrefs {
+  mode?: 'single' | 'pod';
   deckA: string;
   deckB: string;
   enableB: boolean;
@@ -132,4 +212,10 @@ export interface SavedSimPrefs {
   oppSpeed: string;
   cmdrDisrupt: string;
   seed: string;
+  podSeat2Preset?: string;
+  podSeat3Preset?: string;
+  podSeat4Preset?: string;
+  podSeat2Text?: string;
+  podSeat3Text?: string;
+  podSeat4Text?: string;
 }
