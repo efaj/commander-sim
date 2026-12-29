@@ -41,6 +41,18 @@ export interface BracketAdvisory {
   suggested_bracket?: number | null;
 }
 
+export type CriterionStatus = 'pass' | 'caution' | 'fail' | 'info';
+
+export interface BracketCriterionResult {
+  id: 'deck_restrictions' | 'setup_turns' | 'win_style' | 'table_pressure' | 'velocity_and_turns';
+  criterion: string;
+  expectation: string;
+  status: CriterionStatus;
+  verdict_label: string;
+  evidence: string;
+  suggested_bracket?: number | null;
+}
+
 export interface BracketAudit {
   bracket?: number;
   target_bracket?: number;
@@ -61,6 +73,8 @@ export interface BracketAudit {
   warnings: string[];
   advisories?: BracketAdvisory[];
   advisory_warnings?: string[];
+  bracket_overview?: string;
+  criteria_report?: BracketCriterionResult[];
 }
 
 export interface SimulationReport {
@@ -95,6 +109,8 @@ export interface SimulationReport {
   pct_abrupt_wins?: number;
   advisories?: BracketAdvisory[];
   advisory_warnings?: string[];
+  bracket_overview?: string;
+  criteria_report?: BracketCriterionResult[];
   audit: BracketAudit;
 }
 
@@ -164,6 +180,8 @@ export interface PodSeatReport {
   audit?: BracketAudit | null;
   advisories?: BracketAdvisory[];
   advisory_warnings?: string[];
+  bracket_overview?: string;
+  criteria_report?: BracketCriterionResult[];
 }
 
 export interface PodSimulationReport {
@@ -173,6 +191,7 @@ export interface PodSimulationReport {
   median_game_length: number;
   bracket: number;
   bracket_label: string;
+  bracket_overview?: string;
   seats: PodSeatReport[];
 }
 

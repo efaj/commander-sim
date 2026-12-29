@@ -969,9 +969,89 @@ progress::-moz-progress-bar {
   padding: 0.95rem 1.05rem;
   border-radius: 10px;
   background: var(--surface);
-  border: 1px solid var(--warn);
+  border: 1px solid var(--border);
   display: grid;
   gap: 0.65rem;
+}
+
+.sim-advisory-box.is-all-pass {
+  border-color: var(--pass);
+}
+
+.sim-advisory-box.is-has-caution {
+  border-color: var(--warn);
+}
+
+.sim-advisory-box.is-has-fail {
+  border-color: var(--fail);
+}
+
+.sim-bracket-overview {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.sim-criteria-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.sim-criteria-list.is-compact {
+  gap: 0.35rem;
+}
+
+.sim-criterion-card {
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-inline-start-width: 4px;
+  background: var(--surface-alt);
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.84rem;
+}
+
+.sim-criterion-card.is-pass {
+  border-inline-start-color: var(--pass);
+  background: color-mix(in oklab, var(--pass) 7%, var(--surface));
+}
+
+.sim-criterion-card.is-caution {
+  border-inline-start-color: var(--warn);
+  background: color-mix(in oklab, var(--warn) 9%, var(--surface));
+}
+
+.sim-criterion-card.is-fail {
+  border-inline-start-color: var(--fail);
+  background: color-mix(in oklab, var(--fail) 9%, var(--surface));
+}
+
+.sim-criterion-card.is-info {
+  border-inline-start-color: var(--primary);
+  background: color-mix(in oklab, var(--primary) 8%, var(--surface));
+}
+
+.sim-criterion-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.sim-criterion-expectation {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.sim-criterion-evidence {
+  color: var(--text);
+  font-size: 0.83rem;
 }
 
 .sim-advisory-head {
