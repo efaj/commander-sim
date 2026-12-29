@@ -93,6 +93,7 @@ METRIC_COMPARE_SPEC: tuple[tuple[str, str, int], ...] = (
     ("pct_wincon_ready_by_t8", "higher", 1),
     ("pct_win_before_loss_by_t6", "higher", 1),
     ("pct_win_before_loss_by_t8", "higher", 1),
+    ("pct_win_before_setup_turns", "neutral", 1),
     ("mean_disruptions_by_t6", "higher", 2),
     ("mean_dead_cards_in_hand_t4", "lower", 2),
     ("mean_basic_fails_to_find", "lower", 3),

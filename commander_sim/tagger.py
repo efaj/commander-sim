@@ -2154,7 +2154,7 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
     )
     copies_own_spells = (not is_instant_or_sorcery and not is_land) and (
         "whenever you cast" in oracle_low
-        and "copy that spell" in oracle_low
+        and ("copy that spell" in oracle_low or "copy it" in oracle_low)
     )
     blocks_even_mv_spells = (not is_instant_or_sorcery and not is_land) and (
         "can't cast spells with even mana values" in oracle_low

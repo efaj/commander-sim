@@ -10,6 +10,7 @@ from commander_sim.simulator import SimulationReport
 from commander_sim.tagger import CardProfile
 
 OptimizationGoal = Literal[
+    "b1_exhibition",
     "b2_battlecruiser",
     "b3_strict",
     "b3_anti_meta",
@@ -29,6 +30,18 @@ ROLE_SECTION_ORDER: tuple[str, ...] = (
 )
 
 GOAL_METADATA: dict[str, dict[str, str]] = {
+    "b1_exhibition": {
+        "title": "Bracket 1 Exhibition (Theme, Flavor & Rule-of-Cool)",
+        "objective": (
+            "Preserve maximum flavor, novelty, and around 9 turns of setup while smoothing mana "
+            "drops inside Commander Bracket 1 (Exhibition)."
+        ),
+        "constraints": (
+            "- **Strict Bracket 1 Legality (Dec 14):** **0** Game Changers, **0** Mass Land Denial (MLD) cards, "
+            "**0** 2-card infinite combos (any mana value), and **0-1** intentional extra-turn spells.\n"
+            "- Maintain exact **100-card** singleton legality within the commander's color identity."
+        ),
+    },
     "b2_battlecruiser": {
         "title": "Bracket 2 Battlecruiser Optimization (Consistent Curve & Telegraphable Finishers)",
         "objective": (
@@ -463,6 +476,13 @@ def build_agent_optimization_prompt(
             f"Win-Con T8 / Live T8: **{report.pct_wincon_ready_by_t8:.1f}% / {report.pct_win_before_loss_by_t8:.1f}%**, Board T6: {report.mean_board_power_t6:.1f} |"
         )
 
+    if report.expected_setup_turns > 0:
+        lines.append(
+            f"| Dec 14 Setup-Turn Pacing (~{report.expected_setup_turns}T) | "
+            f"Early Win < T{report.expected_setup_turns}: **{report.pct_win_before_setup_turns:.1f}%** | "
+            f"Median Win: {f'T{report.median_win_turn:.0f}' if report.median_win_turn is not None else '—'}, "
+            f"Abrupt Wins: {report.pct_abrupt_wins:.0f}% |"
+        )
     lines.append("")
     lines.append(
         f"- **Detected Archetypes:** {', '.join(a.detected_archetypes) if a.detected_archetypes else '(General Value / Midrange)'}"
@@ -489,6 +509,12 @@ def build_agent_optimization_prompt(
             lines.append(f"- {item}")
     else:
         lines.append("- No major structural or curve bottlenecks triggered; focus on marginal card-quality upgrades.")
+
+    if report.advisory_warnings:
+        lines.append("")
+        lines.append("## Dec 14 Soft Guidance & Pacing Advisories (Not Hard Deckbuilding Bans)")
+        for adv_line in report.advisory_warnings:
+            lines.append(f"- {adv_line}")
 
     # Group full 100-card decklist deterministically by simulator role
     grouped: OrderedDict[str, list[CardProfile]] = OrderedDict(

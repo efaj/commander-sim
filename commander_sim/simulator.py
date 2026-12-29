@@ -9,6 +9,12 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from commander_sim.advisories import (
+    EXPECTED_SETUP_TURNS,
+    BracketAdvisory,
+    evaluate_deck_advisories,
+    format_advisory_line,
+)
 from commander_sim.combo_models import ComboLine
 from commander_sim.tagger import CardProfile, allowed_color_identity
 
@@ -62,6 +68,27 @@ class BracketProfile(BaseModel):
 
 
 BRACKET_PROFILES: dict[int, BracketProfile] = {
+    1: BracketProfile(
+        bracket=1,
+        label="Bracket 1 (Exhibition)",
+        enforce_b3_limits=True,
+        danger_start_turn=9,
+        opp_win_prob_by_turn={9: 0.10, 10: 0.22},
+        opp_noncreature_win_share=0.15,
+        table_assist_prob=0.90,
+        unprotected_haymaker_removal_prob=0.03,
+        protected_haymaker_removal_prob=0.0,
+        cmdr_cast_disrupt_prob=0.05,
+        cmdr_stack_counter_share=0.15,
+        cmdr_turn_cycle_removal_prob=0.03,
+        pw_crackback_prob=0.25,
+        hold_interaction_from_turn=99,
+        parasitic_draw_per_turn=0,
+        parasitic_treasure_per_turn=0,
+        opp_chip_life_loss_per_turn=0,
+        strict_mulligan_level=0,
+        max_recommended_avg_mv=4.3,
+    ),
     2: BracketProfile(
         bracket=2,
         label="Bracket 2 (Battlecruiser)",
@@ -190,6 +217,8 @@ class BracketAudit(BaseModel):
     detected_archetypes: list[str] = Field(default_factory=list)
     creature_mv_histogram: dict[int, int] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
+    advisories: list[BracketAdvisory] = Field(default_factory=list)
+    advisory_warnings: list[str] = Field(default_factory=list)
 
 
 class SimulationReport(BaseModel):
@@ -242,6 +271,15 @@ class SimulationReport(BaseModel):
     mean_life_t6: float = 40.0
     mean_basic_fails_to_find: float
     mean_dead_cards_in_hand_t4: float
+    expected_setup_turns: int = 7
+    win_turn_histogram: dict[int, float] = Field(default_factory=dict)
+    total_win_rate_pct: float = 0.0
+    pct_win_before_setup_turns: float = 0.0
+    median_win_turn: float | None = None
+    p25_win_turn: float | None = None
+    pct_abrupt_wins: float = 0.0
+    advisories: list[BracketAdvisory] = Field(default_factory=list)
+    advisory_warnings: list[str] = Field(default_factory=list)
 
 
 class _SimCard:
@@ -625,22 +663,23 @@ def audit_deck(
     warnings: list[str] = []
     if total_cards != 100:
         warnings.append(f"Deck has {total_cards} cards (Commander requires exactly 100).")
-    if prof.bracket == 2 and prof.enforce_b3_limits:
+    if prof.bracket in (1, 2) and prof.enforce_b3_limits:
+        b_label = f"Bracket {prof.bracket}"
         if gcs:
             warnings.append(
-                f"Contains {len(gcs)} Game Changer(s) ({', '.join(gcs)}); Bracket 2 allows 0."
+                f"Contains {len(gcs)} Game Changer(s) ({', '.join(gcs)}); {b_label} allows 0."
             )
         if mld_cards:
             warnings.append(
-                f"Contains Mass Land Denial ({', '.join(mld_cards)}); disallowed in Bracket 2."
+                f"Contains Mass Land Denial ({', '.join(mld_cards)}); disallowed in {b_label}."
             )
         if extra_turn_count >= 2:
             warnings.append(
-                f"Contains {extra_turn_count} extra-turn spells; Bracket 2 allows 0-1 extra-turn spells."
+                f"Contains {extra_turn_count} extra-turn spells; {b_label} allows 0-1 extra-turn spells."
             )
         if two_card_combos:
             warnings.append(
-                f"Contains 2-card infinite combo ({', '.join(two_card_combos)}); disallowed in Bracket 2."
+                f"Contains 2-card infinite combo ({', '.join(two_card_combos)}); disallowed in {b_label}."
             )
     elif prof.bracket == 3 and prof.enforce_b3_limits:
         if len(gcs) > 3:
@@ -963,7 +1002,7 @@ def audit_deck(
         and extra_turn_count <= 1
         and color_identity_valid
     )
-    if prof.bracket == 2:
+    if prof.bracket in (1, 2):
         b_legal = (
             total_cards == 100
             and len(gcs) == 0
@@ -985,7 +1024,7 @@ def audit_deck(
     else:
         b_legal = total_cards == 100 and color_identity_valid
 
-    return BracketAudit(
+    audit_obj = BracketAudit(
         total_cards=total_cards,
         target_bracket=prof.bracket,
         bracket_3_legal=b3_legal,
@@ -1025,6 +1064,10 @@ def audit_deck(
         creature_mv_histogram=mv_hist,
         warnings=warnings,
     )
+    static_advisories = evaluate_deck_advisories(prof.bracket, audit_obj, all_cards, combos)
+    audit_obj.advisories = static_advisories
+    audit_obj.advisory_warnings = [format_advisory_line(a) for a in static_advisories]
+    return audit_obj
 
 
 def _land_enters_tapped(
@@ -1421,6 +1464,8 @@ def simulate_deck(
     cmdr_dmg_t6_all: list[int] = []
     board_power_t6_all: list[int] = []
     basic_fails_total = 0
+    win_turns_all: list[int] = []
+    abrupt_win_count = 0
 
     for _run in range(runs):
         deck = list(sim_mainboard)
@@ -1581,6 +1626,9 @@ def simulate_deck(
         opps_elim_at_t8 = 0
         combo_assembled = False
         won_turn: int | None = None
+        won_abrupt = False
+        prev_turn_board_power = 0
+        prev_turn_opp_life = 120
         died_turn: int | None = None
         disruptions_used = 0
         disruptions_at_t6 = 0
@@ -6879,6 +6927,13 @@ def simulate_deck(
                     rem_dmg -= hit
             if won_turn is None and died_turn is None and life_total > 0 and _is_win_ready_now(now_bp):
                 won_turn = turn
+                won_abrupt = bool(
+                    combo_assembled
+                    or alt_win_fulfilled
+                    or (prev_turn_board_power < 12 and prev_turn_opp_life > 75)
+                )
+            prev_turn_board_power = now_bp
+            prev_turn_opp_life = sum(opp_life)
 
             # End of turn triggers (only if surviving on battlefield), Breach sacrifice & Mobilize end-step sacrifice
             for perm in list(battlefield):
@@ -7410,6 +7465,10 @@ def simulate_deck(
         cards_seen_t6_all.append(cards_seen_at_t6)
         cmdr_dmg_t6_all.append(cmdr_dmg_at_t6)
         board_power_t6_all.append(board_power_at_t6)
+        if won_turn is not None:
+            win_turns_all.append(won_turn)
+            if won_abrupt:
+                abrupt_win_count += 1
 
     sorted_cmdr = sorted(commander_turns)
     mid = sorted_cmdr[len(sorted_cmdr) // 2]
@@ -7421,6 +7480,56 @@ def simulate_deck(
     pct_cmdr_t3 = round(100.0 * sum(1 for t in commander_turns if t <= 3) / runs, 1)
     pct_cmdr_t4 = round(100.0 * sum(1 for t in commander_turns if t <= 4) / runs, 1)
     mean_events_t6 = _mean(commander_events_t6_all)
+
+    setup_turns = EXPECTED_SETUP_TURNS.get(prof.bracket, 0)
+    win_turn_counts: Counter[int] = Counter(win_turns_all)
+    win_turn_histogram = {
+        t: round(100.0 * win_turn_counts[t] / runs, 1) for t in range(1, turns + 1)
+    }
+    total_win_rate_pct = round(100.0 * len(win_turns_all) / runs, 1)
+    pct_win_before_setup = (
+        round(100.0 * sum(1 for t in win_turns_all if t < setup_turns) / runs, 1)
+        if setup_turns > 0
+        else 0.0
+    )
+    sorted_wins = sorted(win_turns_all)
+    median_win_turn: float | None = (
+        float(sorted_wins[len(sorted_wins) // 2]) if sorted_wins else None
+    )
+    p25_win_turn: float | None = None
+    cum_wins = 0
+    for t_key in range(1, turns + 1):
+        cum_wins += win_turn_counts[t_key]
+        if (100.0 * cum_wins / runs) >= 25.0:
+            p25_win_turn = float(t_key)
+            break
+    pct_abrupt_wins = (
+        round(100.0 * abrupt_win_count / len(win_turns_all), 1)
+        if len(win_turns_all) >= 5
+        else 0.0
+    )
+    pct_wincon_t8 = round(100.0 * wincon_ready_t8 / runs, 1)
+    pct_wbl_t6 = round(100.0 * win_before_loss_t6 / runs, 1)
+    advisories: list[BracketAdvisory] = []
+    advisory_warnings: list[str] = []
+    if not skip_audit:
+        all_raw_cards = [*cmdrs_raw, *mainboard]
+        advisories = evaluate_deck_advisories(
+            prof.bracket,
+            audit,
+            all_raw_cards,
+            combos,
+            pct_win_before_setup_turns=pct_win_before_setup,
+            total_win_rate_pct=total_win_rate_pct,
+            median_win_turn=median_win_turn,
+            p25_win_turn=p25_win_turn,
+            pct_abrupt_wins=pct_abrupt_wins,
+            pct_wincon_ready_by_t8=pct_wincon_t8,
+            pct_win_before_loss_by_t6=pct_wbl_t6,
+        )
+        advisory_warnings = [format_advisory_line(a) for a in advisories]
+        audit.advisories = advisories
+        audit.advisory_warnings = advisory_warnings
 
     return SimulationReport(
         commander_name=" // ".join(c.name for c in cmdrs),
@@ -7470,6 +7579,15 @@ def simulate_deck(
         mean_life_t6=_mean(life_t6_all),
         mean_basic_fails_to_find=round(basic_fails_total / runs, 3),
         mean_dead_cards_in_hand_t4=_mean(dead_cards_t4),
+        expected_setup_turns=setup_turns,
+        win_turn_histogram=win_turn_histogram,
+        total_win_rate_pct=total_win_rate_pct,
+        pct_win_before_setup_turns=pct_win_before_setup,
+        median_win_turn=median_win_turn,
+        p25_win_turn=p25_win_turn,
+        pct_abrupt_wins=pct_abrupt_wins,
+        advisories=advisories,
+        advisory_warnings=advisory_warnings,
     )
 
 
