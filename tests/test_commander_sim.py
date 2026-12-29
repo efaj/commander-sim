@@ -1121,3 +1121,188 @@ def test_bracket_criteria_scorecard_fulfills_and_fails_with_evidence() -> None:
     assert pod_res["pod_a"]["bracket_overview"]
     for seat in pod_res["pod_a"]["seats"]:
         assert len(seat["criteria_report"]) == 5
+
+
+def test_spellslinger_x_burn_x_draw_dynamic_tokens_rituals_and_flashback() -> None:
+    """Verify generic AST/tagger tags and simulation execution for non-infinite X-spell decks."""
+    x_burn = profile_card(
+        _card(
+            "Synthetic Big X Burn",
+            mana_cost="{X}{X}{X}{R}{R}",
+            cmc=2.0,
+            type_line="Sorcery",
+            oracle_text="This spell deals five times X damage to each of up to X targets.",
+            color_identity=["R"],
+        )
+    )
+    assert x_burn.x_damage_each_opp_mult == 5
+    assert x_burn.x_targets_up_to_x is True
+    assert x_burn.x_cost_multiplier == 3
+
+    surge_burn = profile_card(
+        _card(
+            "Synthetic Surge X Burn",
+            mana_cost="{X}{X}{R}",
+            cmc=1.0,
+            type_line="Instant",
+            oracle_text="Surge {X}{R}\nThis spell deals X damage to each of up to two target creatures and/or players.",
+            color_identity=["R"],
+        )
+    )
+    assert surge_burn.has_x_surge is True
+    assert surge_burn.surge_x_multiplier == 1
+    assert surge_burn.surge_colored_pips == 1
+    assert surge_burn.x_damage_max_opponents == 2
+
+    x_draw = profile_card(
+        _card(
+            "Synthetic X Draw",
+            mana_cost="{X}{U}{U}",
+            cmc=2.0,
+            type_line="Instant",
+            oracle_text="Draw X cards, then discard a card.",
+            color_identity=["U"],
+        )
+    )
+    assert x_draw.has_x_draw is True
+    assert x_draw.x_draw_discards == 1
+
+    creat_rit = profile_card(
+        _card(
+            "Synthetic Creature Count Ritual",
+            mana_cost="{1}{R}",
+            cmc=2.0,
+            type_line="Instant",
+            oracle_text="Add {R} for each creature you control.",
+            color_identity=["R"],
+        )
+    )
+    assert creat_rit.ast_ritual_per == "creatures_you_control"
+    assert creat_rit.ast_ritual_base == 1
+    assert creat_rit.is_ramp_piece is True
+
+    land_untap = profile_card(
+        _card(
+            "Synthetic Mass Land Untap",
+            mana_cost="{2}{U}{U}",
+            cmc=4.0,
+            type_line="Instant",
+            oracle_text="Choose artifact, creature, or land. Tap all untapped permanents of the chosen type target player controls, or untap all tapped permanents of that type that player controls.",
+            color_identity=["U"],
+        )
+    )
+    assert land_untap.untaps_all_lands is True
+    assert land_untap.is_ramp_piece is True
+
+    team_copy = profile_card(
+        _card(
+            "Synthetic Mass Team Copy",
+            mana_cost="{3}{U}",
+            cmc=4.0,
+            type_line="Sorcery",
+            oracle_text="Choose target creature you control. Each other creature becomes a copy of that creature until end of turn, except it isn't legendary.",
+            color_identity=["U"],
+        )
+    )
+    assert team_copy.mass_team_copy_until_eot is True
+    assert team_copy.is_wincon is True
+
+    nonleg_copy = profile_card(
+        _card(
+            "Synthetic Kicked Copy",
+            mana_cost="{2}{U}{U}",
+            cmc=4.0,
+            type_line="Sorcery",
+            oracle_text="Kicker {5}\nCreate a token that's a copy of target creature. If this spell was kicked, create five of those tokens instead.",
+            color_identity=["U"],
+        )
+    )
+    assert nonleg_copy.copy_token_kicker_cost == 5
+    assert nonleg_copy.copy_token_kicker_count == 5
+
+    gy_fb = profile_card(
+        _card(
+            "Synthetic GY Flashback Granter",
+            mana_cost="{3}{R}",
+            cmc=4.0,
+            type_line="Sorcery",
+            oracle_text="Each instant and sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost.",
+            color_identity=["R"],
+        )
+    )
+    assert gy_fb.grants_turn_inst_sorc_flashback is True
+
+    mv_ench = profile_card(
+        _card(
+            "Synthetic MV Token Enchantment",
+            mana_cost="{5}{U}",
+            cmc=6.0,
+            type_line="Enchantment",
+            oracle_text="Whenever you cast a noncreature spell, create an X/X blue Elemental creature token with flying, where X is that spell's mana value.",
+            color_identity=["U"],
+        )
+    )
+    assert mv_ench.spawns_x_mv_token_on_noncreature is True
+    assert mv_ench.ast_counter_tokens_per_mv is False
+
+    # End-to-end simulation: token-discount commander + X tokens + creature ritual + X burn actually wins in B2
+    tok_cmdr = profile_card(
+        _card(
+            "Synthetic Token Discount Cmdr",
+            mana_cost="{3}{U}{R}",
+            cmc=5.0,
+            type_line="Legendary Creature — Wizard",
+            oracle_text="Instant and sorcery spells you cast cost {1} less to cast for each creature token you control.",
+            power="4",
+            color_identity=["U", "R"],
+        ),
+        is_commander=True,
+    )
+    x_tok = profile_card(
+        _card(
+            "Synthetic X Tokens",
+            mana_cost="{X}{R}",
+            cmc=1.0,
+            type_line="Sorcery",
+            oracle_text="Create X 1/1 red Elemental creature tokens with haste.",
+            color_identity=["R"],
+        )
+    )
+    ur_land = profile_card(
+        _card("Synthetic Dual Land", type_line="Land — Island Mountain", produced_mana=["U", "R"])
+    )
+    mb_x = [ur_land] * 38 + [x_tok] * 25 + [creat_rit] * 12 + [x_draw] * 12 + [x_burn] * 12
+    rep = simulate_deck(tok_cmdr, mb_x, runs=200, turns=15, seed=42, bracket=2)
+    assert rep.total_win_rate_pct > 25.0
+    assert rep.mean_cards_seen_by_t6 > 12.0
+
+
+def test_per_bracket_default_turns_and_browser_override() -> None:
+    """Verify per-bracket default horizons and user turn override in browser_entry."""
+    from commander_sim import DEFAULT_TURNS_BY_BRACKET, default_turns_for_bracket
+
+    assert DEFAULT_TURNS_BY_BRACKET == {1: 16, 2: 15, 3: 12, 4: 10, 5: 8}
+    assert default_turns_for_bracket(2) == 15
+    assert default_turns_for_bracket(5) == 8
+
+    cmdrs, main = _sample_deck_dicts()
+    base_payload = {
+        "bracket": 2,
+        "runs": 250,
+        "seed": 42,
+        "deck_a": {
+            "label": "Deck A",
+            "deck_name": "Baseline",
+            "commanders": cmdrs,
+            "mainboard": main,
+            "explicit_commander": True,
+            "spellbook_included": [],
+        },
+    }
+    res_def = json.loads(run_browser_simulation_json(json.dumps(base_payload)))
+    assert res_def["turns"] == 15
+    assert len(res_def["deck_a"]["report"]["win_turn_histogram"]) == 15
+
+    res_ov = json.loads(run_browser_simulation_json(json.dumps({**base_payload, "turns": 18})))
+    assert res_ov["turns"] == 18
+    assert len(res_ov["deck_a"]["report"]["win_turn_histogram"]) == 18

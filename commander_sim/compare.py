@@ -41,12 +41,12 @@ def resolve_bracket_profile(
         base.hold_interaction_from_turn = 99
     elif speed == "slower":
         shifted = {
-            min(12, turn + 1): round(min(0.95, prob * 0.85), 2)
+            min(24, turn + 1): round(min(0.95, prob * 0.85), 2)
             for turn, prob in base.opp_win_prob_by_turn.items()
         }
         base.opp_win_prob_by_turn = shifted
         if base.danger_start_turn < 99:
-            base.danger_start_turn = min(12, base.danger_start_turn + 1)
+            base.danger_start_turn = min(24, base.danger_start_turn + 1)
     elif speed == "faster":
         if base.opp_win_prob_by_turn:
             shifted_fast: dict[int, float] = {}
@@ -93,6 +93,7 @@ METRIC_COMPARE_SPEC: tuple[tuple[str, str, int], ...] = (
     ("pct_wincon_ready_by_t8", "higher", 1),
     ("pct_win_before_loss_by_t6", "higher", 1),
     ("pct_win_before_loss_by_t8", "higher", 1),
+    ("total_win_rate_pct", "higher", 1),
     ("pct_win_before_setup_turns", "neutral", 1),
     ("mean_disruptions_by_t6", "higher", 2),
     ("mean_dead_cards_in_hand_t4", "lower", 2),

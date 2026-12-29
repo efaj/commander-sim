@@ -1089,6 +1089,23 @@ def _check_combo_win(
     return None
 
 
+def _seat_inst_sorc_discount(seat: _SeatState) -> int:
+    disc = 0
+    for p in seat.battlefield:
+        if p.card.cost_reducer_amount > 0 and p.card.cost_reducer_scope in ("all", "instant_sorcery"):
+            disc += p.card.cost_reducer_amount
+        if p.card.token_spell_cost_reduction:
+            disc += len(seat.tokens)
+    for ci, cm in enumerate(seat.cmdrs):
+        if not seat.cmdr_on_board[ci]:
+            continue
+        if cm.cost_reducer_amount > 0 and cm.cost_reducer_scope in ("all", "instant_sorcery"):
+            disc += cm.cost_reducer_amount
+        if cm.token_spell_cost_reduction:
+            disc += len(seat.tokens)
+    return disc
+
+
 def _resolve_pod_tutor(
     seat: _SeatState,
     sp: CardProfile,
@@ -1452,7 +1469,14 @@ def simulate_pod(
 
                     # Free / cheap ramp & rituals first; Undaunted discounts Divergent Transformations
                     opp_alive_cnt = sum(1 for o in seats if o.idx != s_idx and o.alive)
+                    inst_disc = _seat_inst_sorc_discount(seat)
                     played = False
+
+                    def _eff_sp_mv(c: CardProfile) -> int:
+                        red = (opp_alive_cnt if c.has_undaunted else 0) + (
+                            inst_disc if c.is_instant_or_sorcery else 0
+                        )
+                        return max(c.colored_pips, int(c.cmc) - red)
 
                     def _can_pitch_mox(c: CardProfile) -> bool:
                         if c.mox_pitch_type == "nonland":
@@ -1491,7 +1515,7 @@ def simulate_pod(
                                 if even_lock and int(h_t.cmc) % 2 == 0:
                                     continue
                                 if h_t.cmc >= 3 or h_t.is_polymorph_spell or h_t.tutor_target != "none":
-                                    e_t = max(0, int(h_t.cmc) - (opp_alive_cnt if h_t.has_undaunted else 0))
+                                    e_t = _eff_sp_mv(h_t)
                                     if _can_pay_seat_cost(seat, h_t, e_t):
                                         return True
                             return False
@@ -1512,14 +1536,14 @@ def simulate_pod(
                             and not c.is_interaction
                             and not (c.grants_protection_or_silence and c.is_instant_or_sorcery)
                             and not (even_lock and int(c.cmc) % 2 == 0)
-                            and _can_pay_seat_cost(seat, c, max(0, int(c.cmc) - (opp_alive_cnt if c.has_undaunted else 0)))
+                            and _can_pay_seat_cost(seat, c, _eff_sp_mv(c))
                             and _can_pitch_mox(c)
                             and _ritual_helps_now(c)
                         ),
                         key=lambda c: (
-                            0 if (c.cmc == 0 or c.rock_net_mana > 0 or c.rock_burst_mana > 0 or c.ritual_net_mana > 0) else (
-                                1 if c.creates_tokens_on_cast > 0 else (
-                                    2 if (c.is_polymorph_spell or c.draw_engine or c.tutor_target != "none") else 3
+                            0 if (c.cmc == 0 or c.rock_net_mana > 0 or c.rock_burst_mana > 0 or c.ritual_net_mana > 0 or c.ast_ritual_per != "none" or c.untaps_all_lands) else (
+                                1 if (c.creates_tokens_on_cast > 0 or c.has_x_tokens) else (
+                                    2 if (c.is_polymorph_spell or c.draw_engine or c.has_x_draw or c.tutor_target != "none") else 3
                                 )
                             ),
                             c.cmc,
@@ -1527,7 +1551,7 @@ def simulate_pod(
                     )
                     if cands:
                         sp = cands[0]
-                        eff_sp_cost = max(0, int(sp.cmc) - (opp_alive_cnt if sp.has_undaunted else 0))
+                        eff_sp_cost = _eff_sp_mv(sp)
                         is_crit = bool(sp.is_polymorph_spell or sp.is_ad_nauseam or sp.is_wincon or sp.combo_tags)
                         if is_crit and seat.silence_until_turn != turn:
                             sil_c = next(
@@ -1624,6 +1648,37 @@ def simulate_pod(
                                 if sp.ritual_net_mana > 0:
                                     bonus = sp.ritual_threshold_bonus if len(seat.graveyard) >= 7 else 0
                                     seat.floating_mana[sp.ritual_mana_color] += int(sp.cmc) + sp.ritual_net_mana + bonus
+                                elif sp.ast_ritual_per != "none":
+                                    if sp.ast_ritual_per == "creatures_you_control":
+                                        r_cnt = sum(1 for p in seat.battlefield if p.card.is_creature) + sum(1 for ci_r, on_r in enumerate(seat.cmdr_on_board) if on_r and seat.cmdrs[ci_r].is_creature) + len(seat.tokens)
+                                    elif sp.ast_ritual_per == "tokens":
+                                        r_cnt = len(seat.tokens)
+                                    elif sp.ast_ritual_per == "lands":
+                                        r_cnt = len(seat.lands)
+                                    else:
+                                        r_cnt = len(seat.graveyard)
+                                    seat.floating_mana[sp.ritual_mana_color or "R"] += r_cnt * max(1, sp.ast_ritual_base)
+                                elif sp.untaps_all_lands:
+                                    for lp_u in seat.lands:
+                                        lp_u.tapped = False
+                                if sp.has_x_tokens:
+                                    x_val_p = max(1, min(15, avail - eff_sp_cost + inst_disc))
+                                    seat.tokens.extend(
+                                        (sp.spawned_token_power, turn, sp.tokens_have_haste or sp.grants_team_haste_until_eot, False)
+                                        for _ in range(x_val_p)
+                                    )
+                                if sp.has_x_draw and len(seat.library) > 5:
+                                    x_drw_p = max(1, min(10, avail - eff_sp_cost + inst_disc, len(seat.library) - 5))
+                                    _draw_seat(seat, x_drw_p, mandatory=False)
+                                if sp.x_damage_each_opp_mult > 0 and sp.has_x_cost:
+                                    x_dmg_p = max(1, (avail - eff_sp_cost + inst_disc) // max(1, sp.x_cost_multiplier))
+                                    hit_p = x_dmg_p * sp.x_damage_each_opp_mult
+                                    for o in seats:
+                                        if o.idx != s_idx and o.alive:
+                                            o.life -= hit_p
+                                            seat.damage_dealt += hit_p
+                                            if o.life <= 0:
+                                                o.alive = False
                             else:
                                 if sp.mox_pitch_type == "nonland":
                                     pitch_o = next(

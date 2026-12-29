@@ -105,6 +105,7 @@ def _evaluate_static_soft_rules(
                 if c.returns_inst_sorc_from_gy
                 or c.copies_own_spells
                 or c.grants_turn_gy_play
+                or c.grants_turn_inst_sorc_flashback
                 or (c.is_extra_turn and c.buyback_cost > 0)
             )
             if recurs_or_copy >= 2:

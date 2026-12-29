@@ -50,6 +50,10 @@ EffectKind = Literal[
     "dies_multiplier",
     "mana_or_treasure",
     "gy_recursion",
+    "untap_all",
+    "grant_gy_flashback",
+    "mass_team_copy_eot",
+    "storm_spell_damage",
 ]
 
 PerRef = Literal[
@@ -895,6 +899,74 @@ def parse_oracle_clauses(oracle_text: str, *, type_line: str = "") -> ParsedOrac
                         raw=raw_p,
                     )
                 )
+
+        # 6i. Mass untap, turn-wide GY flashback, mass team copy EOT, storm spell damage
+        if (
+            "untap all lands you control" in low
+            or (
+                "choose artifact, creature, or land" in low
+                and "untap all tapped permanents of that type" in low
+            )
+        ):
+            clauses.append(
+                Clause(
+                    trigger=trig,
+                    effect="untap_all",
+                    scope="lands",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+        elif "untap all nonland permanents you control" in low:
+            clauses.append(
+                Clause(
+                    trigger=trig,
+                    effect="untap_all",
+                    scope="nonland_permanents",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        if "each instant and sorcery card in your graveyard gains flashback until end of turn" in low:
+            clauses.append(
+                Clause(
+                    trigger=trig,
+                    effect="grant_gy_flashback",
+                    scope="instant_sorcery",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        if re.search(
+            r"each other creature(?: you control)? becomes a copy of (?:that|target) creature until end of turn",
+            low,
+        ):
+            clauses.append(
+                Clause(
+                    trigger=trig,
+                    effect="mass_team_copy_eot",
+                    scope="creatures_you_control",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
+
+        if (
+            "whenever you cast an instant or sorcery spell" in low
+            and "deals damage to each opponent equal to the number of instant and sorcery spells you've cast this turn"
+            in low
+        ):
+            clauses.append(
+                Clause(
+                    trigger="cast",
+                    effect="storm_spell_damage",
+                    scope="instant_sorcery",
+                    raw=raw_p,
+                )
+            )
+            matched_any = True
 
         # 7. General draw / token / +1/+1 counter / mana / recursion fallback classification
         if not matched_any:

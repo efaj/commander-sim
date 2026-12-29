@@ -114,6 +114,7 @@ def _is_draw_profile(c: CardProfile) -> bool:
         or c.is_topdeck_engine
         or c.cantrip
         or c.draw_burst >= 2
+        or c.has_x_draw
         or c.impulse_draw > 0
         or c.recurring_impulse > 0
         or c.is_skullclamp

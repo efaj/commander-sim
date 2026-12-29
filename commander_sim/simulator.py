@@ -178,6 +178,31 @@ BRACKET_PROFILES: dict[int, BracketProfile] = {
     ),
 }
 
+DEFAULT_TURNS_BY_BRACKET: dict[int, int] = {
+    1: 16,
+    2: 15,
+    3: 12,
+    4: 10,
+    5: 8,
+}
+
+
+def default_turns_for_bracket(bracket: int) -> int:
+    """Return the default simulation turn horizon for a Commander bracket."""
+    return DEFAULT_TURNS_BY_BRACKET.get(bracket, 12)
+
+
+def _opp_win_prob_for_turn(prof: BracketProfile, turn: int) -> float:
+    """Return opponent win-attempt probability for `turn`, preserving T1..T8 verbatim."""
+    if not prof.opp_win_prob_by_turn:
+        return 0.0
+    if turn in prof.opp_win_prob_by_turn:
+        return prof.opp_win_prob_by_turn[turn]
+    last_t = max(prof.opp_win_prob_by_turn)
+    if turn > last_t:
+        return min(0.85, prof.opp_win_prob_by_turn[last_t] + 0.06 * (turn - last_t))
+    return 0.0
+
 
 class BracketAudit(BaseModel):
     """Static + structural audit against Commander Bracket 2/3/4/5 rules and deck ratios."""
@@ -372,6 +397,7 @@ class _SimCard:
             or card.impulse_draw > 0
             or card.recurring_impulse > 0
             or card.etb_draw > 0
+            or card.etb_loot > 0
             or card.etb_ramp > 0
             or card.etb_multiplier > 1
             or card.flicker_per_turn > 0
@@ -386,6 +412,11 @@ class _SimCard:
             or card.opp_board_debuff > 0
             or card.is_anthem_finisher
             or card.grants_creatures_tap_mana
+            or card.storm_spell_burn_each_opp
+            or card.spawns_x_mv_token_on_noncreature
+            or card.grants_turn_inst_sorc_flashback
+            or card.creates_temp_copy_token
+            or card.mass_team_copy_until_eot
             or card.attack_charge_mana_per_attacker
             or card.mobilize_tokens > 0
             or card.combat_tokens > 0
@@ -1653,6 +1684,14 @@ def simulate_deck(
         ring_counters: dict[int, int] = {}  # noqa: F841
         etb_turn_shield_until = -1  # noqa: F841
         turn_gy_play_active = False  # noqa: F841
+        turn_inst_sorc_flashback_active = False
+        inst_sorc_cast_this_turn = 0
+        eot_extra_token_reducers = 0
+        eot_extra_cast_treasures = 0
+        eot_extra_cast_draws = 0
+        eot_bonus_board_power = 0
+        class_levels: dict[int, int] = {}
+        rebound_exile: list[Any] = []
         postcombat_draw_used_turn = -1  # noqa: F841
         tapped_dwarf_ids_this_turn: set[int] = set()
         engine_t4_ok = False
@@ -1850,6 +1889,10 @@ def simulate_deck(
                 if perm_m.ast_token_multiplier > 1:
                     t_mult = min(8, t_mult * perm_m.ast_token_multiplier)
             eff_n = n * t_mult
+            room = max(0, 200 - tokens_count)
+            eff_n = min(eff_n, room)
+            if eff_n <= 0:
+                return
             eff_p = max(1, power)
             cset = frozenset(colors)
             sset = frozenset(subtypes)
@@ -2137,6 +2180,16 @@ def simulate_deck(
                         reds[perm.cost_reducer_scope] += perm.cost_reducer_amount
                     if perm.token_spell_cost_reduction:
                         reds["instant_sorcery"] += tokens_count
+            if eot_extra_token_reducers > 0:
+                if reds is None:
+                    reds = {
+                        "all": 0,
+                        "instant_sorcery": 0,
+                        "creature": 0,
+                        "artifact": 0,
+                        "enchantment": 0,
+                    }
+                reds["instant_sorcery"] += eot_extra_token_reducers * tokens_count
             for idx, cm in enumerate(cmdrs):
                 on_or_em = cmdr_on_board[idx] or cm.has_eminence
                 if on_or_em and cm.cost_reducer_amount > 0 and cm.cost_reducer_scope in (
@@ -2453,8 +2506,12 @@ def simulate_deck(
             return _lib_pop_at(chosen_idx)
 
         def _creature_tap_mana_count() -> int:
-            has_tap_grant = any(b.grants_creatures_tap_mana for b in battlefield) or any(
-                cmdr_on_board[i] and cmdrs[i].grants_creatures_tap_mana for i in range(len(cmdrs))
+            has_tap_grant = any(
+                b.grants_creatures_tap_mana and (b.class_level2_cost == 0 or class_levels.get(id(b), 1) >= 2)
+                for b in battlefield
+            ) or any(
+                cmdr_on_board[i] and cmdrs[i].grants_creatures_tap_mana
+                for i in range(len(cmdrs))
             )
             if not has_tap_grant:
                 if any(b.tokens_tap_for_mana for b in battlefield) or any(
@@ -3133,6 +3190,23 @@ def simulate_deck(
                 cumulative_drain += dev * mult
             if perm.etb_draw > 0:
                 _draw(perm.etb_draw * mult)
+            if perm.etb_loot > 0:
+                _draw(perm.etb_loot * mult)
+                for _ in range(min(perm.etb_loot * mult, len(hand))):
+                    if not hand:
+                        break
+                    disc_c = max(
+                        hand,
+                        key=lambda c: (
+                            3 if (c.is_land and sum(1 for x in hand if x.is_land) >= 2) else 0,
+                            2 if (c.cmc >= 5 and not c.is_wincon and not c.has_x_cost) else 0,
+                            c.cmc,
+                        ),
+                    )
+                    hand.remove(disc_c)
+                    graveyard.append(disc_c)
+            if perm.class_level2_cost > 0 or perm.class_level3_cost > 0:
+                class_levels.setdefault(id(perm), 1)
             if perm.etb_self_mill > 0:
                 _mill(perm.etb_self_mill * mult)
             if perm.etb_gy_land_to_bf:
@@ -3490,14 +3564,21 @@ def simulate_deck(
                 hand.append(best_card)
                 cards_seen += 1
 
-        def _on_spell_cast(card: Any, *, is_inst_sorc: bool) -> None:
-            nonlocal treasure_count, total_treasures_created, cards_seen, mana_left, cumulative_drain, spells_cast_this_turn, life_total
+        def _on_spell_cast(card: Any, *, is_inst_sorc: bool, effective_mv: int | None = None) -> None:
+            nonlocal treasure_count, total_treasures_created, cards_seen, mana_left, cumulative_drain, spells_cast_this_turn, inst_sorc_cast_this_turn, life_total
             spells_cast_this_turn += 1
+            if is_inst_sorc:
+                inst_sorc_cast_this_turn += 1
+            eff_mv_val = max(0, effective_mv if effective_mv is not None else int(card.cmc))
             sources = list(battlefield) + [
                 cm for idx, cm in enumerate(cmdrs) if cmdr_on_board[idx] or cm.has_eminence
             ]
             cast_mult = max([s.ast_cast_trigger_multiplier for s in sources] or [1])
             dmg_mult = min(3, max([s.ast_damage_multiplier for s in sources] or [1]))
+            if is_inst_sorc and eot_extra_cast_treasures > 0:
+                _gain_treasures(eot_extra_cast_treasures)
+            if is_inst_sorc and eot_extra_cast_draws > 0:
+                _draw(eot_extra_cast_draws)
             for src in sources:
                 if src.storm_mana_on_cast > 0 and (src in battlefield or any(cmdr_on_board[i] and cmdrs[i] is src for i in range(len(cmdrs)))):
                     mana_left += src.storm_mana_on_cast
@@ -3509,6 +3590,14 @@ def simulate_deck(
                     p_dmg = src.ast_spell_cast_ping * cast_mult * dmg_mult
                     cumulative_drain += p_dmg
                     _deal_each_opp_damage(p_dmg)
+                if (
+                    is_inst_sorc
+                    and src.storm_spell_burn_each_opp
+                    and (src.class_level3_cost == 0 or class_levels.get(id(src), 1) >= 3)
+                ):
+                    sb_dmg = inst_sorc_cast_this_turn * cast_mult * dmg_mult
+                    cumulative_drain += sb_dmg
+                    _deal_each_opp_damage(sb_dmg)
                 if src.is_storm_lifegain_reservoir and (
                     src in battlefield or any(cmdr_on_board[i] and cmdrs[i] is src for i in range(len(cmdrs)))
                 ):
@@ -3548,7 +3637,14 @@ def simulate_deck(
                             mana_left += best_rk.rock_net_mana + _nonland_mana_bonus_total()
                         if best_rk.etb_draw > 0:
                             _draw(best_rk.etb_draw)
-                if src.spawns_tokens_on_spell:
+                if src.spawns_x_mv_token_on_noncreature and not card.is_creature:
+                    _add_tokens(
+                        1,
+                        src.spawned_token_colors,
+                        src.tok_subs_frozen,
+                        power=max(1, eff_mv_val),
+                    )
+                elif src.spawns_tokens_on_spell:
                     _add_tokens(1, src.spawned_token_colors, src.tok_subs_frozen, power=src.spawned_token_power)
                 if src.populates_on_noncreature_cast and not card.is_creature:
                     _populate(1)
@@ -3784,7 +3880,7 @@ def simulate_deck(
             return clone_card
 
         def _resolve_cast(card: Any, *, zone_source: str = "hand") -> None:
-            nonlocal mana_left, cards_seen, tokens_count, basic_fails_total, commander_events_by_t6, life_total, etb_turn_shield_until, turn_gy_play_active
+            nonlocal mana_left, cards_seen, tokens_count, basic_fails_total, commander_events_by_t6, life_total, etb_turn_shield_until, turn_gy_play_active, turn_inst_sorc_flashback_active, summoning_sick_tokens, eot_extra_token_reducers, eot_extra_cast_treasures, eot_extra_cast_draws, eot_bonus_board_power
             if zone_source == "adventure":
                 _on_spell_cast(card, is_inst_sorc=True)
                 if card.adventure_draw > 0:
@@ -3870,6 +3966,40 @@ def simulate_deck(
                     rit_gross = int(card.cmc) + card.ritual_net_mana + thresh
                 mana_left += rit_gross
                 floating_pool[card.ritual_mana_color] += rit_gross
+            if card.ast_ritual_per != "none":
+                if card.ast_ritual_per == "creatures_you_control":
+                    r_cnt = (
+                        sum(1 for p in battlefield if p.is_creature)
+                        + sum(1 for i, on in enumerate(cmdr_on_board) if on and cmdrs[i].is_creature)
+                        + tokens_count
+                    )
+                elif card.ast_ritual_per == "tokens":
+                    r_cnt = tokens_count
+                elif card.ast_ritual_per == "artifacts":
+                    r_cnt = _artifact_count()
+                elif card.ast_ritual_per == "lands":
+                    r_cnt = len(lands_in_play)
+                else:
+                    r_cnt = len(graveyard)
+                r_gross = r_cnt * max(1, card.ast_ritual_base)
+                if r_gross > 0:
+                    mana_left += r_gross
+                    floating_pool[card.ritual_mana_color or "R"] += r_gross
+            if card.untaps_all_lands and lands_in_play:
+                u_yield = sum(
+                    _land_mana_yield(
+                        lnd,
+                        lands_in_play=lands_in_play,
+                        battlefield=battlefield,
+                        commander_on_board_count=sum(1 for on in cmdr_on_board if on),
+                        tokens_count=tokens_count,
+                        active_commanders=[cm for i, cm in enumerate(cmdrs) if cmdr_on_board[i]],
+                        dominant_color=dominant_color,
+                        turn_land_doublers=turn_doublers_active,
+                    )
+                    for lnd in lands_in_play
+                )
+                mana_left += u_yield
             if card.turn_land_doubler_type != "":
                 turn_doublers_active.append(card.turn_land_doubler_type)
                 urborg_on = any(c.is_urborg for c in lands_in_play)
@@ -3884,10 +4014,21 @@ def simulate_deck(
                 mana_left += min(mana_left, matching)
             if card.self_mill:
                 _mill(card.self_mill)
+            skip_wheel_for_flashback = False
+            if card.grants_turn_inst_sorc_flashback:
+                if card.modal_both_with_commander:
+                    if any(cmdr_on_board):
+                        turn_inst_sorc_flashback_active = True
+                    elif len(hand) >= 4 and sum(1 for g in graveyard if g.is_instant_or_sorcery) >= 3:
+                        turn_inst_sorc_flashback_active = True
+                        skip_wheel_for_flashback = True
+                else:
+                    turn_inst_sorc_flashback_active = True
             copy_draw = 0
-            if card.draws_commander_cmc or (card.wheel_mode == "none" and not card.sac_spell_draw and card.draw_burst >= 2):
-                copy_draw = _consume_spell_copy(card)
-            _resolve_ad_nauseam_and_wheels(card, copies=copy_draw)
+            if not skip_wheel_for_flashback:
+                if card.draws_commander_cmc or (card.wheel_mode == "none" and not card.sac_spell_draw and card.draw_burst >= 2):
+                    copy_draw = _consume_spell_copy(card)
+                _resolve_ad_nauseam_and_wheels(card, copies=copy_draw)
             if card.sac_spell_draw > 0:
                 if tokens_count > 0:
                     _remove_tokens(1)
@@ -3928,6 +4069,9 @@ def simulate_deck(
             elif card.has_x_tokens or (card.is_instant_or_sorcery and card.creates_tokens_on_cast > 0):
                 n_toks = 5 if card.has_x_tokens else card.creates_tokens_on_cast
                 _add_tokens(n_toks, card.spawned_token_colors, card.tok_subs_frozen, power=card.spawned_token_power)
+            if card.grants_team_haste_until_eot:
+                summoning_sick_tokens = 0
+                summoning_sick.clear()
             if card.spell_populates > 0:
                 if card.has_x_populate:
                     x_pop = max(1, mana_left // 2) if mana_left >= 2 else 1
@@ -3980,17 +4124,85 @@ def simulate_deck(
             if card.casts_from_opp_gy and prof.bracket >= 4 and turn >= 3:
                 mana_left += 2
                 _draw(2)
+            if card.mass_team_copy_until_eot:
+                n_creats = sum(1 for p in battlefield if p.is_creature) + sum(
+                    1 for i, on in enumerate(cmdr_on_board) if on and cmdrs[i].is_creature
+                )
+                total_bodies = n_creats + tokens_count
+                if total_bodies >= 2:
+                    all_creats = [p for p in battlefield if p.is_creature] + [
+                        cmdrs[i] for i, on in enumerate(cmdr_on_board) if on and cmdrs[i].is_creature
+                    ]
+                    if all_creats:
+                        has_spells_left = any(
+                            c.is_instant_or_sorcery for c in hand
+                        ) or (
+                            (turn_gy_play_active or turn_inst_sorc_flashback_active)
+                            and any(g.is_instant_or_sorcery for g in graveyard)
+                        )
+                        best_mt = max(
+                            all_creats,
+                            key=lambda p: (
+                                5 if (has_spells_left and p.token_spell_cost_reduction) else 0,
+                                4 if (p.recurring_treasures > 0 and p.spawns_tokens_on_spell) else 0,
+                                3 if p.cast_draw_scope in ("instant_sorcery", "noncreature") else 0,
+                                p.power,
+                            ),
+                        )
+                        other_cnt = max(0, total_bodies - 1)
+                        if best_mt.token_spell_cost_reduction:
+                            eot_extra_token_reducers = min(20, eot_extra_token_reducers + other_cnt)
+                        if best_mt.recurring_treasures > 0 and best_mt.spawns_tokens_on_spell:
+                            eot_extra_cast_treasures = min(20, eot_extra_cast_treasures + other_cnt)
+                        if best_mt.cast_draw_scope in ("instant_sorcery", "noncreature"):
+                            eot_extra_cast_draws = min(10, eot_extra_cast_draws + other_cnt)
+                        ready_toks = max(0, tokens_count - summoning_sick_tokens)
+                        eot_bonus_board_power += ready_toks * max(0, best_mt.power - 1)
+                        for p_b in battlefield:
+                            if p_b is not best_mt and p_b.is_creature and id(p_b) not in summoning_sick:
+                                eot_bonus_board_power += max(0, best_mt.power - p_b.power)
             if card.creates_temp_copy_token:
+                copy_pool = [
+                    p
+                    for p in _active_permanents()
+                    if (p.is_creature or p.is_artifact)
+                    and (card.copy_token_nonlegendary or not p.is_legendary)
+                ]
                 best_cp = max(
-                    (p for p in _active_permanents() if p.is_creature or p.is_artifact),
-                    key=lambda p: (p.etb_draw, p.creates_treasures_on_cast, 1 if p.is_changeling or "dwarf" in p.subtypes else 0, p.cmc),
+                    copy_pool,
+                    key=lambda p: (
+                        5 if p.token_spell_cost_reduction else 0,
+                        4 if (p.is_boss_creature or p.cast_draw_scope in ("instant_sorcery", "noncreature")) else 0,
+                        3 if (p.recurring_treasures > 0 and p.spawns_tokens_on_spell) else 0,
+                        p.etb_draw,
+                        p.power,
+                        p.cmc,
+                    ),
                     default=None,
                 )
                 if best_cp is not None:
-                    c_subs = frozenset(best_cp.subtypes) | (frozenset({"dwarf"}) if best_cp.is_changeling else frozenset())
-                    _add_tokens(1, best_cp.card_colors, c_subs, summoning_sick_new=False)
-                    if best_cp.etb_draw > 0:
-                        _draw(best_cp.etb_draw)
+                    n_copies = 1
+                    if card.copy_token_kicker_cost > 0 and zone_source == "hand":
+                        reds_k = _cost_reductions_map()
+                        k_red = max(0, reds_k["all"] + reds_k["instant_sorcery"] - card.generic_mana)
+                        eff_kick = max(0, card.copy_token_kicker_cost - k_red)
+                        if mana_left + _spendable_treasures() >= eff_kick:
+                            if eff_kick > 0:
+                                _spend_mana(eff_kick)
+                            n_copies = card.copy_token_kicker_count
+                    if card.copy_token_nonlegendary or best_cp.is_creature:
+                        for _ in range(n_copies):
+                            cp_inst = _SimCard(
+                                best_cp._base.model_copy(update={"is_legendary": False})
+                            )
+                            battlefield.append(cp_inst)
+                            if cp_inst.etb_draw > 0:
+                                _draw(cp_inst.etb_draw)
+                    else:
+                        c_subs = frozenset(best_cp.subtypes) | (frozenset({"dwarf"}) if best_cp.is_changeling else frozenset())
+                        _add_tokens(n_copies, best_cp.card_colors, c_subs, power=max(1, best_cp.power), summoning_sick_new=False)
+                        if best_cp.etb_draw > 0:
+                            _draw(best_cp.etb_draw * n_copies)
 
             if card.is_reanimate:
                 n_rean = 2 if (zone_source == "graveyard" and card.reanimate_copies_from_gy) else 1
@@ -4056,8 +4268,11 @@ def simulate_deck(
                             _spend_mana(extra_bb)
                         hand.append(card)
                         bought_back = True
-                if not bought_back and zone_source not in ("graveyard", "yawg_will"):
-                    graveyard.append(card)
+                if not bought_back and zone_source not in ("graveyard", "yawg_will", "flashback_exile"):
+                    if card.has_rebound and zone_source == "hand":
+                        rebound_exile.append(card)
+                    else:
+                        graveyard.append(card)
             elif card.rock_burst_mana > 0 and card.cmc == 0:
                 mana_left += card.rock_burst_mana + _nonland_mana_bonus_total()
                 if zone_source != "yawg_will":
@@ -4135,6 +4350,12 @@ def simulate_deck(
             attack_charge_mana_this_turn = 0
             silence_active_this_turn = False
             turn_gy_play_active = False
+            turn_inst_sorc_flashback_active = False
+            inst_sorc_cast_this_turn = 0
+            eot_extra_token_reducers = 0
+            eot_extra_cast_treasures = 0
+            eot_extra_cast_draws = 0
+            eot_bonus_board_power = 0
             escaped_non_fuel_ids: set[int] = set()
             breach_actions_this_turn = 0
             tapped_dwarf_ids_this_turn.clear()
@@ -4160,6 +4381,11 @@ def simulate_deck(
                     dredged_turn = True
             if not dredged_turn:
                 _draw(1)
+            if rebound_exile:
+                due_rebound = list(rebound_exile)
+                rebound_exile.clear()
+                for rb_card in due_rebound:
+                    _resolve_cast(rb_card, zone_source="rebound")
 
             saga_burst_mana = 0
             saga_construct_spent = 0
@@ -5985,11 +6211,34 @@ def simulate_deck(
                     if not c.is_land
                     and not (
                         c.has_x_cost
-                        and not c.has_x_tokens
                         and not c.has_x_populate
                         and not (c.is_creature and c.draw_engine and not c.is_wincon)
                     )
                     and not c.is_x_creature_tutor_to_bf
+                    and not (c.ast_ritual_per != "none" or c.untaps_all_lands)
+                    and not (
+                        c.grants_turn_inst_sorc_flashback
+                        and sum(1 for g in graveyard if g.is_instant_or_sorcery and not g.is_interaction) < 2
+                        and not (c.modal_both_with_commander and c.wheel_mode != "none")
+                    )
+                    and not (
+                        c.mass_team_copy_until_eot
+                        and (
+                            (
+                                sum(1 for p in battlefield if p.is_creature)
+                                + sum(1 for i, on in enumerate(cmdr_on_board) if on and cmdrs[i].is_creature)
+                                + tokens_count
+                            )
+                            < 4
+                        )
+                    )
+                    and not (
+                        c.creates_temp_copy_token
+                        and not any(
+                            (p.is_creature or p.is_artifact) and (c.copy_token_nonlegendary or not p.is_legendary)
+                            for p in _active_permanents()
+                        )
+                    )
                     and not (hold_flash_for_opp_turns and c.has_flash_or_instant and not c.is_ad_nauseam)
                     and _wheel_worth_casting(c)
                     and (
@@ -6497,14 +6746,17 @@ def simulate_deck(
                     made_progress = True
                     continue
 
-                # Yawgmoth's Will turn-graveyard replay
-                if turn_gy_play_active and graveyard:
+                # Yawgmoth's Will / Past in Flames turn-graveyard replay
+                if (turn_gy_play_active or turn_inst_sorc_flashback_active) and graveyard:
                     yw_cands = [
                         g
                         for g in graveyard
                         if not g.is_land
                         and not g.is_interaction
                         and not g.grants_turn_gy_play
+                        and not g.grants_turn_inst_sorc_flashback
+                        and not g.has_x_cost
+                        and (turn_gy_play_active or g.is_instant_or_sorcery)
                         and _is_castable_now(g, respect_reserve=False)
                     ]
                     if yw_cands:
@@ -6513,7 +6765,314 @@ def simulate_deck(
                         _pay_for_card(yw_c, color_sources)
                         graveyard.remove(yw_c)
                         _on_cards_leave_gy([yw_c])
-                        _resolve_cast(yw_c, zone_source="yawg_will")
+                        _resolve_cast(yw_c, zone_source="yawg_will" if turn_gy_play_active else "flashback_exile")
+                        made_progress = True
+                        continue
+
+                # Dynamic {X}-spell / board-scaled ritual / mass land untap / class level-up helper
+                def _compute_x_cast_plan(
+                    x_card: Any,
+                    budget: int,
+                ) -> tuple[bool, int, int, int]:
+                    """Return (ok, max_x, eff_x_mult, eff_gen_minus_red_base)."""
+                    if x_card.is_legendary_sorcery and not _has_legendary_creature_or_pw():
+                        return False, 0, 1, 0
+                    use_surge = x_card.has_x_surge and spells_cast_this_turn >= 1
+                    x_mult = max(1, x_card.surge_x_multiplier if use_surge else x_card.x_cost_multiplier)
+                    base_gen = x_card.surge_generic_mana if use_surge else x_card.generic_mana
+                    c_pips = x_card.surge_colored_pips if use_surge else x_card.colored_pips
+                    if not _can_pay_pips(
+                        x_card,
+                        color_sources,
+                        treasure_count=_spendable_treasures() + _spendable_spirit_guides(),
+                        commander_on_board=any(cmdr_on_board),
+                    ):
+                        return False, 0, x_mult, 0
+                    if budget < c_pips:
+                        return False, 0, x_mult, 0
+                    reds_x = _cost_reductions_map()
+                    gen_red = (
+                        reds_x["all"]
+                        + (reds_x["instant_sorcery"] if x_card.is_instant_or_sorcery else 0)
+                        + _affinity_discount_for(x_card)
+                        + (len(graveyard) if x_card.has_delve else 0)
+                    )
+                    max_x = (budget - c_pips + gen_red - base_gen) // x_mult
+                    return (max_x >= 1), max(0, max_x), x_mult, (base_gen - gen_red)
+
+                # 1. Dynamic board-scaled rituals & mass land untappers
+                has_mana_sink = (
+                    any(not cmdr_on_board[i] for i in range(len(cmdrs)))
+                    or any(c.has_x_cost or c.cmc >= 4 or c.draw_burst >= 2 or c.grants_turn_inst_sorc_flashback or c.copy_token_kicker_cost > 0 for c in hand)
+                    or any(
+                        (p.class_level2_cost > 0 and class_levels.get(id(p), 1) < 2)
+                        or (p.class_level3_cost > 0 and class_levels.get(id(p), 1) == 2)
+                        for p in battlefield
+                    )
+                    or (turn_inst_sorc_flashback_active and any(g.is_instant_or_sorcery for g in graveyard))
+                )
+                if has_mana_sink:
+                    dyn_pool = list(hand) + (
+                        [g for g in graveyard if g.is_instant_or_sorcery and not g.is_interaction]
+                        if (turn_gy_play_active or turn_inst_sorc_flashback_active)
+                        else []
+                    )
+                    dyn_rit_acted = False
+                    for dc in dyn_pool:
+                        if dc.ast_ritual_per == "none" and not dc.untaps_all_lands:
+                            continue
+                        if not _is_castable_now(dc, respect_reserve=False):
+                            continue
+                        if dc.ast_ritual_per != "none":
+                            if dc.ast_ritual_per == "creatures_you_control":
+                                dc_cnt = (
+                                    sum(1 for p in battlefield if p.is_creature)
+                                    + sum(1 for i, on in enumerate(cmdr_on_board) if on and cmdrs[i].is_creature)
+                                    + tokens_count
+                                )
+                            elif dc.ast_ritual_per == "tokens":
+                                dc_cnt = tokens_count
+                            elif dc.ast_ritual_per == "artifacts":
+                                dc_cnt = _artifact_count()
+                            elif dc.ast_ritual_per == "lands":
+                                dc_cnt = len(lands_in_play)
+                            else:
+                                dc_cnt = len(graveyard)
+                            y_mana = dc_cnt * max(1, dc.ast_ritual_base)
+                        else:
+                            y_mana = sum(
+                                _land_mana_yield(
+                                    lnd,
+                                    lands_in_play=lands_in_play,
+                                    battlefield=battlefield,
+                                    commander_on_board_count=sum(1 for on in cmdr_on_board if on),
+                                    tokens_count=tokens_count,
+                                    active_commanders=[cm for i, cm in enumerate(cmdrs) if cmdr_on_board[i]],
+                                    dominant_color=dominant_color,
+                                    turn_land_doublers=turn_doublers_active,
+                                )
+                                for lnd in lands_in_play
+                            )
+                        dc_eff, _ = _card_cost_and_payable(dc, color_sources)
+                        if y_mana >= dc_eff + 2:
+                            from_hand = dc in hand
+                            _pay_for_card(dc, color_sources)
+                            if from_hand:
+                                hand.remove(dc)
+                                _resolve_cast(dc, zone_source="hand")
+                            else:
+                                graveyard.remove(dc)
+                                _on_cards_leave_gy([dc])
+                                _resolve_cast(dc, zone_source="yawg_will" if turn_gy_play_active else "flashback_exile")
+                            dyn_rit_acted = True
+                            break
+                    if dyn_rit_acted:
+                        made_progress = True
+                        continue
+
+                # 2. Class level-ups (Level 2 creature tap-mana, Level 3 storm burn)
+                class_upgraded = False
+                for cp in battlefield:
+                    cur_lv = class_levels.get(id(cp), 1)
+                    if cur_lv == 1 and cp.class_level2_cost > 0 and spendable_total >= cp.class_level2_cost:
+                        n_bodies = sum(1 for p in battlefield if p.is_creature) + tokens_count
+                        if n_bodies >= 2 or spendable_total >= cp.class_level2_cost + 2:
+                            _spend_mana(cp.class_level2_cost)
+                            class_levels[id(cp)] = 2
+                            class_upgraded = True
+                            break
+                    elif cur_lv == 2 and cp.class_level3_cost > 0 and spendable_total >= cp.class_level3_cost:
+                        if any(c.is_instant_or_sorcery for c in hand) or turn >= 5:
+                            _spend_mana(cp.class_level3_cost)
+                            class_levels[id(cp)] = 3
+                            class_upgraded = True
+                            break
+                if class_upgraded:
+                    made_progress = True
+                    continue
+
+                # 3. Non-infinite {X} burn finishers (from hand or GY flashback)
+                x_burn_pool = [
+                    (c, "hand") for c in hand if c.x_damage_each_opp_mult > 0 and c.has_x_cost
+                ]
+                if turn_gy_play_active or turn_inst_sorc_flashback_active:
+                    x_burn_pool.extend(
+                        (g, "yawg_will" if turn_gy_play_active else "flashback_exile")
+                        for g in graveyard
+                        if g.x_damage_each_opp_mult > 0 and g.has_x_cost and g.is_instant_or_sorcery
+                    )
+                x_burn_fired = False
+                alive_ois = [oi for oi in range(3) if opp_life[oi] > 0]
+                if x_burn_pool and alive_ois:
+                    dmg_mult_xb = min(3, max([p.ast_damage_multiplier for p in _active_permanents()] or [1]))
+                    avail_copies_xb = sum(1 for s in _active_permanents() if s.copies_own_spells and copy_spell_used_turn.get(id(s), 0) < turn)
+                    for xb, xb_src in x_burn_pool:
+                        xb_ok, xb_max_x, xb_mult, xb_base_adj = _compute_x_cast_plan(xb, spendable_total)
+                        if not xb_ok or xb_max_x < 1:
+                            continue
+                        per_hit = xb_max_x * xb.x_damage_each_opp_mult * dmg_mult_xb
+                        tgts_per_res = min(3, xb_max_x) if xb.x_targets_up_to_x else xb.x_damage_max_opponents
+                        sim_hp = list(opp_life)
+                        for _ in range(1 + avail_copies_xb):
+                            hit_ois = sorted((oi for oi in range(3) if sim_hp[oi] > 0), key=lambda oi: -sim_hp[oi])[:tgts_per_res]
+                            for oi in hit_ois:
+                                sim_hp[oi] = max(0, sim_hp[oi] - per_hit)
+                        is_lethal_now = all(hp <= 0 for hp in sim_hp)
+                        max_alive_hp = max(opp_life[oi] for oi in alive_ois)
+                        should_fire = (
+                            is_lethal_now
+                            or (turn >= 6 and (per_hit >= max_alive_hp or per_hit >= 15))
+                            or (turn == turns and per_hit >= 8)
+                        )
+                        if not should_fire:
+                            continue
+                        xb_pips = xb.surge_colored_pips if (xb.has_x_surge and spells_cast_this_turn >= 1) else xb.colored_pips
+                        xb_cost = xb_pips + max(0, xb_base_adj + xb_mult * xb_max_x)
+                        xb_stack_mv = xb_pips + max(0, (xb.surge_generic_mana if (xb.has_x_surge and spells_cast_this_turn >= 1) else xb.generic_mana) + xb_mult * xb_max_x)
+                        _spend_mana(xb_cost)
+                        if xb_src == "hand":
+                            hand.remove(xb)
+                        else:
+                            graveyard.remove(xb)
+                            _on_cards_leave_gy([xb])
+                        _on_spell_cast(xb, is_inst_sorc=xb.is_instant_or_sorcery, effective_mv=xb_stack_mv)
+                        n_res = 1 + _consume_spell_copy(xb)
+                        for _ in range(n_res):
+                            hit_ois = sorted((oi for oi in range(3) if opp_life[oi] > 0), key=lambda oi: -opp_life[oi])[:tgts_per_res]
+                            for oi in hit_ois:
+                                _deal_single_opp_damage(oi, per_hit)
+                        if xb_src != "flashback_exile" and xb_src != "yawg_will":
+                            graveyard.append(xb)
+                        if won_turn is None and died_turn is None and life_total > 0 and all(hp <= 0 for hp in opp_life):
+                            won_turn = turn
+                            won_abrupt = bool(prev_turn_board_power < 12 and prev_turn_opp_life > 75)
+                        x_burn_fired = True
+                        break
+                if x_burn_fired:
+                    made_progress = True
+                    continue
+
+                # 4. Dynamic {X} team overrun
+                x_ovr_cands = [c for c in hand if c.is_x_team_overrun and c.has_x_cost]
+                if x_ovr_cands:
+                    ready_atks = (
+                        sum(1 for p in battlefield if p.is_creature and id(p) not in summoning_sick)
+                        + max(0, tokens_count - summoning_sick_tokens)
+                        + sum(1 for i, on in enumerate(cmdr_on_board) if on and cmdrs[i].is_creature and cmdr_entered_turn[i] < turn)
+                    )
+                    if ready_atks >= 3:
+                        xo = x_ovr_cands[0]
+                        xo_ok, xo_x, xo_mult, xo_adj = _compute_x_cast_plan(xo, spendable_total)
+                        if xo_ok and xo_x >= 4:
+                            xo_cost = xo.colored_pips + max(0, xo_adj + xo_mult * xo_x)
+                            _spend_mana(xo_cost)
+                            hand.remove(xo)
+                            _on_spell_cast(xo, is_inst_sorc=xo.is_instant_or_sorcery, effective_mv=xo.colored_pips + xo.generic_mana + xo_mult * xo_x)
+                            eot_bonus_board_power += ready_atks * xo_x
+                            team_trample_this_turn = True
+                            graveyard.append(xo)
+                            made_progress = True
+                            continue
+
+                # 5. Dynamic {X} token spells (scales X with Magnus-style token cost reduction)
+                x_tok_pool = [(c, "hand") for c in hand if c.has_x_tokens]
+                if turn_gy_play_active or turn_inst_sorc_flashback_active:
+                    x_tok_pool.extend(
+                        (g, "yawg_will" if turn_gy_play_active else "flashback_exile")
+                        for g in graveyard
+                        if g.has_x_tokens and g.is_instant_or_sorcery
+                    )
+                if x_tok_pool:
+                    has_tok_red = any(p.token_spell_cost_reduction for p in _active_permanents())
+                    follow_reserve = (
+                        2
+                        if (has_tok_red and any(c.x_damage_each_opp_mult > 0 or c.has_x_draw or c.grants_turn_inst_sorc_flashback for c in hand))
+                        else 0
+                    )
+                    xt_budget = max(0, spendable_total - follow_reserve)
+                    xt_fired = False
+                    for xtc, xtc_src in x_tok_pool:
+                        xt_ok, xt_max_x, xt_mult, xt_adj = _compute_x_cast_plan(xtc, xt_budget)
+                        min_x_tok = 2 if turn <= 3 else 3
+                        if not xt_ok or xt_max_x < min_x_tok:
+                            continue
+                        chosen_xt = min(xt_max_x, 40)
+                        xt_cost = xtc.colored_pips + max(0, xt_adj + xt_mult * chosen_xt)
+                        xt_mv = xtc.colored_pips + xtc.generic_mana + xt_mult * chosen_xt
+                        _spend_mana(xt_cost)
+                        if xtc_src == "hand":
+                            hand.remove(xtc)
+                        else:
+                            graveyard.remove(xtc)
+                            _on_cards_leave_gy([xtc])
+                        _on_spell_cast(xtc, is_inst_sorc=xtc.is_instant_or_sorcery, effective_mv=xt_mv)
+                        n_xt_res = 1 + _consume_spell_copy(xtc)
+                        _add_tokens(
+                            chosen_xt * n_xt_res,
+                            xtc.spawned_token_colors,
+                            xtc.tok_subs_frozen,
+                            power=xtc.spawned_token_power,
+                        )
+                        if xtc.grants_team_haste_until_eot or xtc.tokens_have_haste:
+                            summoning_sick_tokens = 0
+                            if xtc.grants_team_haste_until_eot:
+                                summoning_sick.clear()
+                        if xtc_src == "hand":
+                            graveyard.append(xtc)
+                        xt_fired = True
+                        break
+                    if xt_fired:
+                        made_progress = True
+                        continue
+
+                # 6. Dynamic {X} draw spells
+                x_drw_pool = [(c, "hand") for c in hand if c.has_x_draw]
+                if turn_gy_play_active or turn_inst_sorc_flashback_active:
+                    x_drw_pool.extend(
+                        (g, "yawg_will" if turn_gy_play_active else "flashback_exile")
+                        for g in graveyard
+                        if g.has_x_draw and g.is_instant_or_sorcery
+                    )
+                if x_drw_pool and len(library) > 6:
+                    xd_budget = max(0, spendable_total - reserve_mana)
+                    xd_fired = False
+                    for xdc, xdc_src in x_drw_pool:
+                        xd_ok, xd_max_x, xd_mult, xd_adj = _compute_x_cast_plan(xdc, xd_budget)
+                        min_x_drw = 2 if len(hand) <= 3 else 3
+                        if not xd_ok or xd_max_x < min_x_drw:
+                            continue
+                        chosen_xd = min(xd_max_x, 12, max(0, len(library) - 5))
+                        if chosen_xd < min_x_drw:
+                            continue
+                        xd_cost = xdc.colored_pips + max(0, xd_adj + xd_mult * chosen_xd)
+                        xd_mv = xdc.colored_pips + xdc.generic_mana + xd_mult * chosen_xd
+                        _spend_mana(xd_cost)
+                        if xdc_src == "hand":
+                            hand.remove(xdc)
+                        else:
+                            graveyard.remove(xdc)
+                            _on_cards_leave_gy([xdc])
+                        _on_spell_cast(xdc, is_inst_sorc=xdc.is_instant_or_sorcery, effective_mv=xd_mv)
+                        n_xd_res = 1 + _consume_spell_copy(xdc)
+                        _draw(chosen_xd * n_xd_res)
+                        for _ in range(min(xdc.x_draw_discards, len(hand))):
+                            disc_xd = max(
+                                hand,
+                                key=lambda c: (
+                                    3 if (c.is_land and sum(1 for x in hand if x.is_land) >= 3) else 0,
+                                    1 if (c.cmc >= 6 and not c.has_x_cost and not c.is_wincon) else 0,
+                                    c.cmc,
+                                ),
+                            )
+                            hand.remove(disc_xd)
+                            graveyard.append(disc_xd)
+                        if chosen_xd >= 10 and xdc.x_ten_untaps_lands > 0:
+                            mana_left += min(xdc.x_ten_untaps_lands, len(lands_in_play))
+                        if xdc_src == "hand":
+                            graveyard.append(xdc)
+                        xd_fired = True
+                        break
+                    if xd_fired:
                         made_progress = True
                         continue
 
@@ -6870,6 +7429,7 @@ def simulate_deck(
                     )
                     + tokens_count
                     + bonus_board_power
+                    + eot_bonus_board_power
                     + veh_pow
                     + sum(
                         max(0, _artifact_count() - 1)
@@ -7066,10 +7626,13 @@ def simulate_deck(
             if (
                 died_turn is None
                 and won_turn is None
-                and turn in prof.opp_win_prob_by_turn
                 and alive_opps
             ):
-                eff_opp_win_prob = prof.opp_win_prob_by_turn[turn] * cycle_hand_ratio * (len(alive_opps) / 3.0)
+                base_opp_win_p = _opp_win_prob_for_turn(prof, turn)
+                if base_opp_win_p <= 0.0:
+                    eff_opp_win_prob = 0.0
+                else:
+                    eff_opp_win_prob = base_opp_win_p * cycle_hand_ratio * (len(alive_opps) / 3.0)
                 if bounce_lock_active:
                     eff_opp_win_prob *= 0.15
                 if cycle_max_single_hand <= 1:

@@ -495,6 +495,33 @@ class CardProfile(BaseModel):
     has_mandatory_end_step_draw: bool = False
     x_damage_each_opp_mult: int = 0
     x_cost_multiplier: int = 1
+    x_targets_up_to_x: bool = False
+    x_damage_max_opponents: int = 3
+    has_x_surge: bool = False
+    surge_x_multiplier: int = 1
+    surge_generic_mana: int = 0
+    surge_colored_pips: int = 0
+    is_legendary_sorcery: bool = False
+    has_x_draw: bool = False
+    x_draw_discards: int = 0
+    x_ten_untaps_lands: int = 0
+    spawns_x_mv_token_on_noncreature: bool = False
+    ast_ritual_per: Literal[
+        "none", "creatures_you_control", "tokens", "artifacts", "lands", "graveyard_cards"
+    ] = "none"
+    ast_ritual_base: int = 0
+    untaps_all_lands: bool = False
+    mass_team_copy_until_eot: bool = False
+    copy_token_nonlegendary: bool = False
+    copy_token_kicker_cost: int = 0
+    copy_token_kicker_count: int = 1
+    has_rebound: bool = False
+    grants_turn_inst_sorc_flashback: bool = False
+    modal_both_with_commander: bool = False
+    etb_loot: int = 0
+    class_level2_cost: int = 0
+    storm_spell_burn_each_opp: bool = False
+    class_level3_cost: int = 0
     ast_counter_next_main_mana_mode: Literal["none", "colorless", "any"] = "none"
     ast_counter_treasures_per_mv: bool = False
     ast_counter_tokens_per_mv: bool = False
@@ -640,6 +667,8 @@ class CardProfile(BaseModel):
             or self.etb_ramp > 0
             or self.is_land_aura
             or self.ritual_net_mana > 0
+            or self.ast_ritual_per != "none"
+            or self.untaps_all_lands
             or self.land_mana_doubler_scope != "none"
             or self.turn_land_doubler_type != ""
             or self.growing_mana_per_turn > 0
@@ -2971,12 +3000,20 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
 
     # ETB value, Panharmonicon doublers & end-step flicker
     etb_draw = 0
+    etb_loot = 0
     etb_ramp = 0
     if not is_instant_or_sorcery and not is_land:
         for line in no_reminder_oracle.splitlines():
             sline = line.strip()
             if re.search(r"\bwhen\s+[^\n]+ enters|\bwhenever\s+[^\n]*?\benters or attacks\b", sline):
-                if "draw two cards" in sline:
+                if (
+                    "draw two cards, then discard two" in sline
+                    or "discard two cards, then draw two" in sline
+                ):
+                    etb_loot = max(etb_loot, 2)
+                elif "draw a card, then discard a card" in sline:
+                    etb_loot = max(etb_loot, 1)
+                elif "draw two cards" in sline:
                     etb_draw = max(etb_draw, 2)
                 elif "draw a card" in sline:
                     etb_draw = max(etb_draw, 1)
@@ -3469,10 +3506,141 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
     for cl in oracle_ast.clauses:
         if cl.trigger == "next_main_phase" and cl.effect == "mana_or_treasure" and cl.quantity.per == "countered_spell_mv":
             ast_counter_next_main_mana_mode = "any" if cl.scope == "any_color_mana" else "colorless"
-        elif cl.effect == "mana_or_treasure" and cl.scope == "treasure" and cl.quantity.per == "countered_spell_mv":
+        elif (
+            is_interaction
+            and interaction_kind in ("any_counter", "noncreature_counter")
+            and cl.effect == "mana_or_treasure"
+            and cl.scope == "treasure"
+            and cl.quantity.per == "countered_spell_mv"
+        ):
             ast_counter_treasures_per_mv = True
-        elif cl.effect == "create_tokens" and cl.quantity.per == "countered_spell_mv":
+        elif (
+            is_interaction
+            and interaction_kind in ("any_counter", "noncreature_counter")
+            and cl.effect == "create_tokens"
+            and cl.quantity.per == "countered_spell_mv"
+        ):
             ast_counter_tokens_per_mv = True
+
+    x_targets_up_to_x = has_x_mana and "up to x target" in no_reminder_oracle
+    x_damage_max_opponents = 3
+    if x_damage_each_opp_mult > 0:
+        if "up to two target" in no_reminder_oracle:
+            x_damage_max_opponents = 2
+        elif (
+            ("target opponent" in no_reminder_oracle or "target player" in no_reminder_oracle)
+            and "each" not in no_reminder_oracle
+        ):
+            x_damage_max_opponents = 1
+
+    has_x_surge = False
+    surge_x_multiplier = 1
+    surge_generic_mana = 0
+    surge_colored_pips = 0
+    surge_m = re.search(r"\bsurge\s+((?:\{[^}]+\})+)", front_oracle, flags=re.IGNORECASE)
+    if surge_m and "{X}" in surge_m.group(1).upper():
+        has_x_surge = True
+        s_cost_str = surge_m.group(1)
+        surge_x_multiplier = max(1, s_cost_str.upper().count("{X}"))
+        surge_generic_mana, surge_colored_pips, _, _ = parse_mana_cost(s_cost_str)
+
+    is_legendary_sorcery = "Legendary" in front_type and is_instant_or_sorcery
+    has_x_draw = (
+        has_x_mana
+        and is_instant_or_sorcery
+        and not draws_commander_cmc
+        and bool(re.search(r"\b(?:target player\s+|you\s+)?draws?\s+x\s+cards?\b", no_reminder_oracle))
+    )
+    x_draw_discards = 0
+    if has_x_draw:
+        if "then discard two cards" in no_reminder_oracle:
+            x_draw_discards = 2
+        elif "then discard a card" in no_reminder_oracle:
+            x_draw_discards = 1
+
+    x_ten_untaps_lands = 0
+    if has_x_mana and "if x is 10 or more" in no_reminder_oracle:
+        x10_m = re.search(r"untap up to (one|two|three|four|five|\d+) lands?", no_reminder_oracle)
+        if x10_m:
+            x_ten_untaps_lands = _parse_word_or_int(x10_m.group(1))
+
+    spawns_x_mv_token_on_noncreature = (
+        is_perm
+        and "whenever you cast a noncreature spell" in no_reminder_oracle
+        and "create an x/x" in no_reminder_oracle
+        and "mana value" in no_reminder_oracle
+    )
+
+    ast_ritual_per: Literal[
+        "none", "creatures_you_control", "tokens", "artifacts", "lands", "graveyard_cards"
+    ] = "none"
+    ast_ritual_base = 0
+    if is_instant_or_sorcery and ritual_net_mana == 0 and "add " in no_reminder_oracle:
+        for cl in oracle_ast.clauses:
+            if cl.effect == "mana_or_treasure" and cl.quantity.per in (
+                "creatures_you_control",
+                "tokens",
+                "artifacts",
+                "lands",
+                "graveyard_cards",
+            ):
+                ast_ritual_per = cl.quantity.per  # type: ignore[assignment]
+                ast_ritual_base = max(1, cl.quantity.base)
+                break
+
+    untaps_all_lands = is_instant_or_sorcery and any(
+        cl.effect == "untap_all" and cl.scope == "lands" for cl in oracle_ast.clauses
+    )
+    mass_team_copy_until_eot = is_instant_or_sorcery and any(
+        cl.effect == "mass_team_copy_eot" for cl in oracle_ast.clauses
+    )
+    if mass_team_copy_until_eot:
+        is_wincon = True
+
+    copy_token_nonlegendary = creates_temp_copy_token and "isn't legendary" in no_reminder_oracle
+    copy_token_kicker_cost = 0
+    copy_token_kicker_count = 1
+    if creates_temp_copy_token:
+        kick_m = re.search(r"\bkicker\s+((?:\{[^}]+\})+)", front_oracle, flags=re.IGNORECASE)
+        if kick_m:
+            g_k, c_k, _, _ = parse_mana_cost(kick_m.group(1))
+            copy_token_kicker_cost = g_k + c_k
+            kc_m = re.search(
+                r"if this spell was kicked,\s*create (two|three|four|five|\d+) of those tokens instead",
+                no_reminder_oracle,
+            )
+            if kc_m:
+                copy_token_kicker_count = _parse_word_or_int(kc_m.group(1))
+
+    has_rebound = is_instant_or_sorcery and (
+        "rebound" in keywords or bool(re.search(r"(?:^|\n)rebound\b", no_reminder_oracle))
+    )
+    grants_turn_inst_sorc_flashback = is_instant_or_sorcery and any(
+        cl.effect == "grant_gy_flashback" for cl in oracle_ast.clauses
+    )
+    modal_both_with_commander = (
+        is_instant_or_sorcery
+        and "if you control a commander as you cast this spell, you may choose both instead"
+        in no_reminder_oracle
+    )
+
+    class_level2_cost = 0
+    if is_perm and grants_creatures_tap_mana and "level 2" in no_reminder_oracle:
+        if no_reminder_oracle.find("level 2") < no_reminder_oracle.find("creatures you control have"):
+            m_l2 = re.search(r"((?:\{[^}]+\})+):\s*level\s*2", no_reminder_oracle)
+            if m_l2:
+                g_l2, c_l2, _, _ = parse_mana_cost(m_l2.group(1))
+                class_level2_cost = g_l2 + c_l2
+
+    storm_spell_burn_each_opp = is_perm and any(
+        cl.effect == "storm_spell_damage" for cl in oracle_ast.clauses
+    )
+    class_level3_cost = 0
+    if storm_spell_burn_each_opp and "level 3" in no_reminder_oracle:
+        m_l3 = re.search(r"((?:\{[^}]+\})+):\s*level\s*3", no_reminder_oracle)
+        if m_l3:
+            g_l3, c_l3, _, _ = parse_mana_cost(m_l3.group(1))
+            class_level3_cost = g_l3 + c_l3
 
     counter_max_target_cmc = 99
     if is_interaction and interaction_kind in ("any_counter", "noncreature_counter"):
@@ -3976,6 +4144,31 @@ def profile_card(card: dict[str, Any], *, is_commander: bool = False) -> CardPro
         has_mandatory_end_step_draw=has_mandatory_end_step_draw,
         x_damage_each_opp_mult=x_damage_each_opp_mult,
         x_cost_multiplier=x_cost_multiplier,
+        x_targets_up_to_x=x_targets_up_to_x,
+        x_damage_max_opponents=x_damage_max_opponents,
+        has_x_surge=has_x_surge,
+        surge_x_multiplier=surge_x_multiplier,
+        surge_generic_mana=surge_generic_mana,
+        surge_colored_pips=surge_colored_pips,
+        is_legendary_sorcery=is_legendary_sorcery,
+        has_x_draw=has_x_draw,
+        x_draw_discards=x_draw_discards,
+        x_ten_untaps_lands=x_ten_untaps_lands,
+        spawns_x_mv_token_on_noncreature=spawns_x_mv_token_on_noncreature,
+        ast_ritual_per=ast_ritual_per,
+        ast_ritual_base=ast_ritual_base,
+        untaps_all_lands=untaps_all_lands,
+        mass_team_copy_until_eot=mass_team_copy_until_eot,
+        copy_token_nonlegendary=copy_token_nonlegendary,
+        copy_token_kicker_cost=copy_token_kicker_cost,
+        copy_token_kicker_count=copy_token_kicker_count,
+        has_rebound=has_rebound,
+        grants_turn_inst_sorc_flashback=grants_turn_inst_sorc_flashback,
+        modal_both_with_commander=modal_both_with_commander,
+        etb_loot=etb_loot,
+        class_level2_cost=class_level2_cost,
+        storm_spell_burn_each_opp=storm_spell_burn_each_opp,
+        class_level3_cost=class_level3_cost,
         ast_counter_next_main_mana_mode=ast_counter_next_main_mana_mode,
         ast_counter_treasures_per_mv=ast_counter_treasures_per_mv,
         ast_counter_tokens_per_mv=ast_counter_tokens_per_mv,

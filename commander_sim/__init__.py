@@ -43,10 +43,12 @@ from commander_sim.pod_simulator import (
 from commander_sim.prompt_export import OptimizationGoal, build_agent_optimization_prompt
 from commander_sim.simulator import (
     BRACKET_PROFILES,
+    DEFAULT_TURNS_BY_BRACKET,
     BracketAudit,
     BracketProfile,
     SimulationReport,
     audit_deck,
+    default_turns_for_bracket,
     simulate_deck,
 )
 from commander_sim.tagger import CardProfile, allowed_color_identity, profile_card
@@ -54,6 +56,7 @@ from commander_sim.tagger import CardProfile, allowed_color_identity, profile_ca
 __all__ = [
     "BRACKET_OVERVIEWS",
     "BRACKET_PROFILES",
+    "DEFAULT_TURNS_BY_BRACKET",
     "BracketAdvisory",
     "BracketAudit",
     "BracketCriterionResult",
@@ -77,6 +80,7 @@ __all__ = [
     "SimulationReport",
     "allowed_color_identity",
     "audit_deck",
+    "default_turns_for_bracket",
     "build_agent_optimization_prompt",
     "canonical_deck_hash",
     "compute_card_diff",

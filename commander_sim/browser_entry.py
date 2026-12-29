@@ -18,7 +18,7 @@ from commander_sim.compare import (
 from commander_sim.parser import parse_decklist
 from commander_sim.pod_simulator import PodDeckInput, simulate_pod
 from commander_sim.prompt_export import OptimizationGoal, build_agent_optimization_prompt
-from commander_sim.simulator import SimulationReport, simulate_deck
+from commander_sim.simulator import SimulationReport, default_turns_for_bracket, simulate_deck
 from commander_sim.tagger import CardProfile, profile_card
 
 
@@ -143,7 +143,12 @@ def run_browser_simulation_json(payload_json: str) -> str:
     payload = json.loads(payload_json)
     bracket = int(payload.get("bracket", 3))
     runs = max(250, min(2000, int(payload.get("runs", 1000))))
-    turns = max(4, min(12, int(payload.get("turns", 8))))
+    raw_turns = payload.get("turns")
+    turns = (
+        default_turns_for_bracket(bracket)
+        if raw_turns is None
+        else max(4, min(24, int(raw_turns)))
+    )
     seed = int(payload.get("seed", 42))
     goal: OptimizationGoal = payload.get("optimization_goal", "b3_strict")
     constraints_note = str(payload.get("constraints_note") or "").strip()
@@ -255,7 +260,12 @@ def run_browser_pod_simulation_json(payload_json: str) -> str:
     payload = json.loads(payload_json)
     bracket = int(payload.get("bracket", 5))
     games = max(100, min(1000, int(payload.get("runs", 400))))
-    max_turns = max(4, min(12, int(payload.get("turns", 10))))
+    raw_turns = payload.get("turns")
+    max_turns = (
+        max(10, default_turns_for_bracket(bracket))
+        if raw_turns is None
+        else max(4, min(24, int(raw_turns)))
+    )
     seed = int(payload.get("seed", 42))
 
     raw_seats = list(payload.get("seats") or [])
