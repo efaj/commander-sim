@@ -167,10 +167,10 @@
               <label class="field">
                 <span class="field-label">Target Pod Bracket</span>
                 <select id="sim-bracket">
-                  <option value="1">Bracket 1 &mdash; Exhibition (~9T)</option>
-                  <option value="2">Bracket 2 &mdash; Battlecruiser (~8T)</option>
-                  <option value="3" selected>Bracket 3 &mdash; Clash (~7T)</option>
-                  <option value="4">Bracket 4 &mdash; High-Power (~5T)</option>
+                  <option value="1">Bracket 1 &mdash; Exhibition (~9T setup)</option>
+                  <option value="2">Bracket 2 &mdash; Battlecruiser (~8T setup)</option>
+                  <option value="3" selected>Bracket 3 &mdash; Clash (~7T setup)</option>
+                  <option value="4">Bracket 4 &mdash; High-Power (~5T setup)</option>
                   <option value="5">Bracket 5 &mdash; Unlimited / cEDH</option>
                 </select>
               </label>
@@ -183,6 +183,23 @@
                   <option value="2000">2,000 games &mdash; Deep</option>
                 </select>
               </label>
+
+              <div class="field">
+                <label class="field-label" for="sim-turns">Max Simulated Turns</label>
+                <input
+                  id="sim-turns"
+                  name="sim_turns"
+                  type="number"
+                  min="4"
+                  max="24"
+                  step="1"
+                  value="12"
+                  inputmode="numeric"
+                  aria-describedby="sim-turns-hint"
+                  required
+                />
+                <span id="sim-turns-hint" class="muted small">Bracket 3 default: 12 turns (4&ndash;24)</span>
+              </div>
 
               <label class="field">
                 <span class="field-label">AI Prompt Optimization Goal</span>

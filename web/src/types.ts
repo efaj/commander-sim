@@ -218,6 +218,14 @@ export interface PodResultPayload {
   seat_1_comparison: PodSeatComparison | null;
 }
 
+export const DEFAULT_TURNS_BY_BRACKET: Record<number, number> = {
+  1: 16,
+  2: 15,
+  3: 12,
+  4: 10,
+  5: 8,
+};
+
 export interface SavedSimPrefs {
   mode?: 'single' | 'pod';
   deckA: string;
@@ -225,6 +233,8 @@ export interface SavedSimPrefs {
   enableB: boolean;
   bracket: string;
   runs: string;
+  turns?: string;
+  turnsCustom?: boolean;
   goal: string;
   mustKeep: string;
   constraints: string;

@@ -9,6 +9,7 @@ import {
 } from './data-sources';
 import { initResponsiveNavbar } from './navbar';
 import { COMMANDER_TOOLS } from './tools';
+import { DEFAULT_TURNS_BY_BRACKET } from './types';
 import type {
   BracketCriterionResult,
   ParsedDeckInput,
@@ -152,6 +153,24 @@ const workerPending = new Map<
 >();
 let activeAbort: AbortController | null = null;
 let lastResult: SimResultPayload | null = null;
+let isTurnsCustom = false;
+
+function defaultTurnsForBracket(bracket: number): number {
+  return DEFAULT_TURNS_BY_BRACKET[bracket] ?? 12;
+}
+
+function syncTurnsHint(): void {
+  const bracket = Number.parseInt(byId<HTMLSelectElement>('sim-bracket').value, 10) || 3;
+  const def = defaultTurnsForBracket(bracket);
+  const input = byId<HTMLInputElement>('sim-turns');
+  const val = Number.parseInt(input.value, 10);
+  const hint = byId<HTMLElement>('sim-turns-hint');
+  if (!isTurnsCustom || val === def) {
+    hint.textContent = `Bracket ${bracket} default: ${def} turns (4\u201324)`;
+  } else {
+    hint.textContent = `Custom override (Bracket ${bracket} default: ${def} turns)`;
+  }
+}
 
 function resetWorker(): void {
   if (worker) {
@@ -295,6 +314,8 @@ function persistPrefs(): void {
     enableB: byId<HTMLInputElement>('sim-enable-b').checked,
     bracket: byId<HTMLSelectElement>('sim-bracket').value,
     runs: byId<HTMLSelectElement>('sim-runs').value,
+    turns: byId<HTMLInputElement>('sim-turns').value,
+    turnsCustom: isTurnsCustom,
     goal: byId<HTMLSelectElement>('sim-goal').value,
     mustKeep: byId<HTMLTextAreaElement>('sim-must-keep').value,
     constraints: byId<HTMLInputElement>('sim-constraints').value,
@@ -317,6 +338,16 @@ function restorePrefs(): void {
   if (typeof p.enableB === 'boolean') byId<HTMLInputElement>('sim-enable-b').checked = p.enableB;
   if (p.bracket) byId<HTMLSelectElement>('sim-bracket').value = p.bracket;
   if (p.runs) byId<HTMLSelectElement>('sim-runs').value = p.runs;
+  const bVal = Number.parseInt(byId<HTMLSelectElement>('sim-bracket').value, 10) || 3;
+  const defTurns = defaultTurnsForBracket(bVal);
+  if (p.turnsCustom && p.turns && Number.isFinite(Number.parseInt(p.turns, 10))) {
+    byId<HTMLInputElement>('sim-turns').value = p.turns;
+    isTurnsCustom = Number.parseInt(p.turns, 10) !== defTurns;
+  } else {
+    byId<HTMLInputElement>('sim-turns').value = String(defTurns);
+    isTurnsCustom = false;
+  }
+  syncTurnsHint();
   if (p.goal) byId<HTMLSelectElement>('sim-goal').value = p.goal;
   if (p.mustKeep) byId<HTMLTextAreaElement>('sim-must-keep').value = p.mustKeep;
   if (p.constraints) byId<HTMLInputElement>('sim-constraints').value = p.constraints;
@@ -446,7 +477,7 @@ function renderResults(payload: SimResultPayload): void {
   const pfmCount = audit.permanent_fast_mana_gc_count ?? 0;
 
   const chips = [
-    `<span class="sim-chip">${escapeHtml(payload.bracket_label)} &middot; ${payload.runs.toLocaleString()} games</span>`,
+    `<span class="sim-chip">${escapeHtml(payload.bracket_label)} &middot; ${payload.runs.toLocaleString()} games &middot; ${payload.turns}T horizon</span>`,
     bracketLegal
       ? `<span class="sim-chip sim-chip-pass">Bracket ${rep.bracket} Legal</span>`
       : `<span class="sim-chip sim-chip-fail">Bracket ${rep.bracket} Ineligible</span>`,
@@ -504,6 +535,13 @@ function renderResults(payload: SimResultPayload): void {
       suffix: '%',
       prec: 1,
       sub: `Live T6: ${formatVal(rep.pct_win_before_loss_by_t6, '%', 1)} · T8: ${formatVal(rep.pct_wincon_ready_by_t8 ?? rep.pct_wincon_ready_by_t6, '%', 1)}`,
+    },
+    {
+      label: 'Simulated Win Rate',
+      key: 'total_win_rate_pct',
+      suffix: '%',
+      prec: 1,
+      sub: `Within ${payload.turns}T · Med ${rep.median_win_turn != null ? `T${Math.round(rep.median_win_turn)}` : '—'}`,
     },
     {
       label: 'Avg Nonland MV',
@@ -603,6 +641,7 @@ function renderResults(payload: SimResultPayload): void {
     { label: 'Win-Con Ready T8', key: 'pct_wincon_ready_by_t8', suffix: '%', prec: 1 },
     { label: 'Live Win Before Loss T6', key: 'pct_win_before_loss_by_t6', suffix: '%', prec: 1 },
     { label: 'Live Win Before Loss T8', key: 'pct_win_before_loss_by_t8', suffix: '%', prec: 1 },
+    { label: 'Simulated Win Rate', key: 'total_win_rate_pct', suffix: '%', prec: 1 },
     { label: 'Disruptions Played by T6', key: 'mean_disruptions_by_t6', suffix: '', prec: 2 },
     { label: 'Dead Clunky Cards T4', key: 'mean_dead_cards_in_hand_t4', suffix: '', prec: 2 },
     { label: 'Basic-Ramp Fail-to-Find / Game', key: 'mean_basic_fails_to_find', suffix: '', prec: 3 },
@@ -813,7 +852,16 @@ async function handleRunSimulation(event: SubmitEvent): Promise<void> {
 
   const bracket = Number.parseInt(byId<HTMLSelectElement>('sim-bracket').value, 10) || 3;
   const runs = Number.parseInt(byId<HTMLSelectElement>('sim-runs').value, 10) || 1000;
-  const turns = bracket <= 2 ? 10 : 8;
+  const turnsInput = byId<HTMLInputElement>('sim-turns');
+  const parsedTurns = Number.parseInt(turnsInput.value, 10);
+  if (!Number.isInteger(parsedTurns) || parsedTurns < 4 || parsedTurns > 24) {
+    turnsInput.setCustomValidity('Enter a turn limit between 4 and 24.');
+    turnsInput.reportValidity();
+    turnsInput.focus();
+    return;
+  }
+  turnsInput.setCustomValidity('');
+  const turns = parsedTurns;
   const goal = byId<HTMLSelectElement>('sim-goal').value;
   const mustKeep = parseMustKeepCards(byId<HTMLTextAreaElement>('sim-must-keep').value);
   const constraints = byId<HTMLInputElement>('sim-constraints').value.trim();
@@ -895,7 +943,7 @@ async function handleRunSimulation(event: SubmitEvent): Promise<void> {
       const podPayloadJson = JSON.stringify({
         bracket,
         runs: podGames,
-        turns: bracket <= 2 ? 10 : 10,
+        turns,
         seed,
         seats: [
           {
@@ -1071,10 +1119,46 @@ function wireEvents(): void {
     });
   }
 
+  byId<HTMLSelectElement>('sim-bracket').addEventListener('change', () => {
+    const bVal = Number.parseInt(byId<HTMLSelectElement>('sim-bracket').value, 10) || 3;
+    if (!isTurnsCustom) {
+      byId<HTMLInputElement>('sim-turns').value = String(defaultTurnsForBracket(bVal));
+    }
+    syncTurnsHint();
+    persistPrefs();
+  });
+
+  const turnsEl = byId<HTMLInputElement>('sim-turns');
+  turnsEl.addEventListener('input', () => {
+    turnsEl.setCustomValidity('');
+    const bVal = Number.parseInt(byId<HTMLSelectElement>('sim-bracket').value, 10) || 3;
+    const def = defaultTurnsForBracket(bVal);
+    isTurnsCustom = turnsEl.value.trim() !== '' && Number.parseInt(turnsEl.value, 10) !== def;
+    syncTurnsHint();
+  });
+  turnsEl.addEventListener('blur', () => {
+    const bVal = Number.parseInt(byId<HTMLSelectElement>('sim-bracket').value, 10) || 3;
+    const def = defaultTurnsForBracket(bVal);
+    if (turnsEl.value.trim() === '') {
+      turnsEl.value = String(def);
+      turnsEl.setCustomValidity('');
+      isTurnsCustom = false;
+    } else {
+      const v = Number.parseInt(turnsEl.value, 10);
+      if (!Number.isInteger(v) || v < 4 || v > 24) {
+        turnsEl.setCustomValidity('Enter a turn limit between 4 and 24.');
+      } else {
+        turnsEl.setCustomValidity('');
+        isTurnsCustom = v !== def;
+      }
+    }
+    syncTurnsHint();
+    persistPrefs();
+  });
+
   for (const id of [
     'sim-source-a',
     'sim-source-b',
-    'sim-bracket',
     'sim-runs',
     'sim-goal',
     'sim-must-keep',
