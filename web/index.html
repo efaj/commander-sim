@@ -6,7 +6,7 @@
     <title>Commander Tools Hub — commander.efaj.top</title>
     <meta
       name="description"
-      content="Free browser-local MTG Commander Monte Carlo simulator, Bracket 2-5 auditor, AI optimization prompt builder, and tabletop tool links."
+      content="Free browser-local MTG Commander Monte Carlo simulator, 4-seat interactive pod simulator, Dec 14 Bracket 1-5 auditor, AI optimization prompt builder, and plain-English guide."
     />
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
@@ -73,7 +73,10 @@
             <h1 id="sim-heading">Commander Deck Simulator</h1>
             <p>Mechanics-aware Monte Carlo playtester, 4-seat interactive pod simulator, Dec 14 Bracket 1&ndash;5 auditor &amp; AI optimization prompt builder.</p>
           </div>
-          <button id="sim-clear-cache-btn" class="btn btn-sm" type="button">Clear Local Cache</button>
+          <div class="sim-toolbar-row">
+            <a class="btn btn-sm" href="/how-it-works" data-spa-link>How It Works</a>
+            <button id="sim-clear-cache-btn" class="btn btn-sm" type="button">Clear Local Cache</button>
+          </div>
         </div>
 
         <form id="sim-form" class="sim-form">
@@ -304,6 +307,11 @@
             <textarea id="sim-prompt-preview" rows="14" readonly></textarea>
           </details>
         </section>
+      </section>
+
+      <!-- How It Works Guide View (static, zero Pyodide download) -->
+      <section id="view-docs" hidden aria-labelledby="docs-heading">
+        <div id="docs-content"></div>
       </section>
     </main>
 

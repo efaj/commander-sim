@@ -28,6 +28,22 @@ export const COMMANDER_TOOLS: CommanderToolLink[] = [
     ],
   },
   {
+    id: 'how-it-works',
+    title: 'How the Simulator & Parser Work',
+    badge: 'Player Guide + Source Links',
+    description:
+      'Plain-English documentation explaining how decklists and Oracle text are parsed, how mulligans and tutors decide, how stack counterwars run, and how Bracket 1–5 scorecards work.',
+    navLabel: 'How It Works',
+    href: '/how-it-works',
+    external: false,
+    ctaLabel: 'Read Guide',
+    highlights: [
+      'Zero card-name hardcoding: Oracle AST & Scryfall profiler',
+      'Exact mulligan, London bottoming & tutor priority ladders',
+      'Direct GitHub source-code line links for every claim',
+    ],
+  },
+  {
     id: 'commander-dial',
     title: 'Open Commander Dial',
     badge: 'Life & Commander Tracker',

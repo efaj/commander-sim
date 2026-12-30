@@ -7,6 +7,7 @@ import {
   resolveCardListOrThrow,
   resolveScryfallCards,
 } from './data-sources';
+import { renderDocsView } from './docs-view';
 import { initResponsiveNavbar } from './navbar';
 import { COMMANDER_TOOLS } from './tools';
 import { DEFAULT_TURNS_BY_BRACKET } from './types';
@@ -101,19 +102,28 @@ function renderHubCards(): void {
   }).join('');
 }
 
-function normalizePath(pathname: string): '/' | '/simulator' {
+function normalizePath(pathname: string): '/' | '/simulator' | '/how-it-works' {
   const cleaned = pathname.replace(/\/+$/, '') || '/';
-  return cleaned === '/simulator' ? '/simulator' : '/';
+  if (cleaned === '/simulator') return '/simulator';
+  if (cleaned === '/how-it-works') return '/how-it-works';
+  return '/';
 }
 
 function applyRoute(pathname: string): void {
   const route = normalizePath(pathname);
   const isSim = route === '/simulator';
-  byId<HTMLElement>('view-hub').hidden = isSim;
+  const isDocs = route === '/how-it-works';
+  byId<HTMLElement>('view-hub').hidden = isSim || isDocs;
   byId<HTMLElement>('view-simulator').hidden = !isSim;
-  document.title = isSim
-    ? 'Commander Deck Simulator — commander.efaj.top'
-    : 'Commander Tools Hub — commander.efaj.top';
+  byId<HTMLElement>('view-docs').hidden = !isDocs;
+  if (isDocs) {
+    renderDocsView(byId<HTMLElement>('docs-content'));
+    document.title = 'How the Simulator & Parser Work — commander.efaj.top';
+  } else if (isSim) {
+    document.title = 'Commander Deck Simulator — commander.efaj.top';
+  } else {
+    document.title = 'Commander Tools Hub — commander.efaj.top';
+  }
 
   const links = document.querySelectorAll<HTMLAnchorElement>('#site-menu a[data-spa-link]');
   for (const a of links) {
@@ -127,16 +137,25 @@ function applyRoute(pathname: string): void {
 }
 
 function navigate(href: string): void {
-  if (window.location.pathname !== href) {
-    window.history.pushState({}, '', href);
+  const url = new URL(href, window.location.origin);
+  const target = `${url.pathname}${url.hash}`;
+  if (window.location.pathname !== url.pathname || window.location.hash !== url.hash) {
+    window.history.pushState({}, '', target);
   }
-  applyRoute(href);
+  applyRoute(url.pathname);
   const menu = document.getElementById('site-menu');
   if (menu && typeof menu.hidePopover === 'function') {
     try {
       if (menu.matches(':popover-open')) menu.hidePopover();
     } catch {
       // Ignore if not currently a popover.
+    }
+  }
+  if (url.hash) {
+    const el = document.getElementById(url.hash.slice(1));
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
     }
   }
   window.scrollTo({ top: 0, behavior: 'auto' });
