@@ -1306,3 +1306,57 @@ def test_per_bracket_default_turns_and_browser_override() -> None:
     res_ov = json.loads(run_browser_simulation_json(json.dumps({**base_payload, "turns": 18})))
     assert res_ov["turns"] == 18
     assert len(res_ov["deck_a"]["report"]["win_turn_histogram"]) == 18
+
+
+def test_how_it_works_docs_source_links_and_ip_hygiene() -> None:
+    """Ensure player-facing docs have valid GitHub source line links and zero UB references."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    md_path = root / "docs" / "HOW_IT_WORKS.md"
+    readme_path = root / "README.md"
+    web_path = root / "web" / "src" / "docs-view.ts"
+
+    assert md_path.exists()
+    assert web_path.exists()
+
+    link_re = re.compile(
+        r"https://github\.com/efaj/commander-sim/blob/main/([A-Za-z0-9_./-]+)(?:#L(\d+)(?:-L(\d+))?)?"
+    )
+    banned_terms = (
+        "the one ring",
+        "universes beyond",
+        "warhammer",
+        "lord of the rings",
+        "final fantasy",
+        "doctor who",
+        "fallout",
+        "marvel",
+        "hatsune miku",
+        "tataru",
+        "magnus the red",
+        "marneus",
+    )
+
+    for doc_path in (md_path, readme_path, web_path):
+        text = doc_path.read_text(encoding="utf-8")
+        low = text.lower()
+        for term in banned_terms:
+            assert term not in low, f"Banned IP term {term!r} found in {doc_path.relative_to(root)}"
+        for match in link_re.finditer(text):
+            rel, start_s, end_s = match.group(1), match.group(2), match.group(3)
+            target = root / rel
+            assert target.exists(), f"Broken source link target {rel} in {doc_path.relative_to(root)}"
+            if start_s:
+                line_count = len(target.read_text(encoding="utf-8").splitlines())
+                start_l = int(start_s)
+                end_l = int(end_s) if end_s else start_l
+                assert 1 <= start_l <= end_l <= line_count, (
+                    f"Out-of-range line link {rel}#L{start_l}-L{end_l} "
+                    f"(file has {line_count} lines) in {doc_path.relative_to(root)}"
+                )
+
+    md_text = md_path.read_text(encoding="utf-8")
+    for topic in ("Mulligan", "Tutor", "Parser", "Oracle", "Stack", "Bracket"):
+        assert topic in md_text, f"Missing expected topic {topic!r} in docs/HOW_IT_WORKS.md"
